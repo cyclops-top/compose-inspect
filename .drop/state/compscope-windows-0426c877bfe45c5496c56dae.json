@@ -5,5 +5,8 @@
   "channel": "ddd5e4ab-7866-4158-8263-18459d87acf3",
   "repositoryName": "compose-inspect",
   "artifactName": "compscope-windows",
-  "channelName": "stable"
+  "channelName": "stable",
+  "version": "a2499a55-ca6a-4cdc-b703-7c2e5f255bad",
+  "number": 6,
+  "softwareVersion": "2.0.1"
 }
