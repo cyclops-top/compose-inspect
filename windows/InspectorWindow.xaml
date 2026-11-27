@@ -1,0 +1,75 @@
+<Window x:Class="CompScope.InspectorWindow" Title="CompScope" xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+<Grid Padding="6,2,6,2" RowSpacing="4" KeyDown="KeyPressed" Background="{ThemeResource ApplicationPageBackgroundThemeBrush}">
+ <Grid.Resources>
+  <Style x:Key="Panel" TargetType="Border"><Setter Property="Background" Value="{ThemeResource CardBackgroundFillColorDefaultBrush}"/><Setter Property="BorderBrush" Value="{ThemeResource CardStrokeColorDefaultBrush}"/><Setter Property="BorderThickness" Value="1"/><Setter Property="CornerRadius" Value="7"/></Style>
+  <Style x:Key="Tool" TargetType="Button"><Setter Property="Padding" Value="6,3"/><Setter Property="MinWidth" Value="28"/><Setter Property="MinHeight" Value="28"/><Setter Property="Background" Value="Transparent"/><Setter Property="BorderThickness" Value="0"/></Style>
+ </Grid.Resources>
+ <Grid.KeyboardAccelerators>
+  <KeyboardAccelerator Key="C" Modifiers="Control,Shift" Invoked="CopyAllShortcut"/>
+  <KeyboardAccelerator Key="C" Modifiers="Control,Menu" Invoked="CopyCurrentShortcut"/>
+ </Grid.KeyboardAccelerators>
+ <Grid.RowDefinitions><RowDefinition Height="44"/><RowDefinition Height="0"/><RowDefinition/><RowDefinition x:Name="IssueRow" Height="170" MinHeight="125"/><RowDefinition Height="22"/></Grid.RowDefinitions>
+ <Grid x:Name="Toolbar" Padding="8,0,144,0" ColumnSpacing="8"><Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+  <Grid x:Name="TitleDrag" Grid.Column="2" Background="Transparent"/>
+  <DropDownButton x:Name="DeviceMenu" Content="选择设备"><DropDownButton.Flyout><Flyout><StackPanel Spacing="6"><ComboBox x:Name="Devices" Header="设备" MinWidth="200" SelectionChanged="DeviceChanged"/><Button Content="刷新设备" Click="Refresh"/></StackPanel></Flyout></DropDownButton.Flyout></DropDownButton>
+  <DropDownButton Grid.Column="1" x:Name="AppMenu" Content="自动获取前台应用"><DropDownButton.Flyout><Flyout><StackPanel Spacing="8"><CheckBox x:Name="Foreground" Content="截图前自动获取前台应用" IsChecked="True" Click="TargetMode"/><ComboBox x:Name="Packages" Header="应用包名" Width="250" IsEditable="True" IsEnabled="False"/></StackPanel></Flyout></DropDownButton.Flyout></DropDownButton>
+  <StackPanel Grid.Column="3" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+   <Button Style="{StaticResource Tool}" AutomationProperties.Name="设置" ToolTipService.ToolTip="设置"><FontIcon Glyph="&#xE713;" FontSize="16"/><Button.Flyout><Flyout><StackPanel Width="280" Spacing="6"><TextBox x:Name="AdbPath" Header="ADB 路径"/><Button Content="应用并刷新设备" Click="Refresh"/><CheckBox x:Name="Details" Content="采集组件详情"/><CheckBox x:Name="SourceOnly" Content="仅采集有源码的组件"/><Button Content="关联 Android 工程" Click="ChooseProject"/></StackPanel></Flyout></Button.Flyout></Button>
+   <Button x:Name="CaptureInfo" Visibility="Collapsed" Style="{StaticResource Tool}" AutomationProperties.Name="采集信息" ToolTipService.ToolTip="采集信息"><FontIcon Glyph="&#xE945;" Foreground="SeaGreen" FontSize="17"/><Button.Flyout><Flyout><TextBlock x:Name="CaptureSummary" TextWrapping="Wrap"/></Flyout></Button.Flyout></Button>
+   <Button x:Name="GrabButton" Width="50" Height="30" Padding="0" Style="{ThemeResource AccentButtonStyle}" Click="CaptureOrStop" AutomationProperties.Name="获取界面" ToolTipService.ToolTip="获取界面"><FontIcon x:Name="CaptureIcon" Glyph="&#xE722;" FontSize="17"/></Button>
+  </StackPanel>
+ </Grid>
+ <Grid Grid.Row="2" x:Name="Inspector" ColumnSpacing="5"><Grid.ColumnDefinitions><ColumnDefinition x:Name="TreeColumn" Width="240" MinWidth="150"/><ColumnDefinition Width="4*" MinWidth="150"/><ColumnDefinition x:Name="InfoColumn" Width="300" MinWidth="180"/></Grid.ColumnDefinitions>
+  <Border Style="{StaticResource Panel}" Padding="8,4"><Grid RowSpacing="4"><Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition/></Grid.RowDefinitions>
+   <StackPanel Spacing="4"><Grid><TextBlock Text="组件树" VerticalAlignment="Center" FontWeight="SemiBold"/><ComboBox x:Name="WindowsMenu" HorizontalAlignment="Right" MinHeight="26" Padding="6,1,24,1" PlaceholderText="窗口" SelectionChanged="FiltersChanged"/></Grid><TextBox x:Name="Search" PlaceholderText="搜索组件" TextChanged="FilterText"/>
+   <CheckBox x:Name="Simplify" Content="精简包装组件" Click="SimplifyChanged"/></StackPanel>
+   <TreeView x:Name="Tree" Grid.Row="1" SelectionMode="Single" ItemInvoked="TreeInvoked"/>
+  </Grid></Border>
+  <Border Grid.Column="1" Style="{StaticResource Panel}"><Grid><Grid.RowDefinitions><RowDefinition Height="38"/><RowDefinition/></Grid.RowDefinitions>
+   <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="8,0" Spacing="3"><ToggleButton x:Name="Mode2D" Content="2D" IsChecked="True" Click="SetMode" MinHeight="26" Padding="10,1"/><ToggleButton x:Name="Mode3D" Content="3D" Click="SetMode" MinHeight="26" Padding="10,1"/><ToggleButton x:Name="SkipBounds" ToolTipService.ToolTip="跳过重复选框" AutomationProperties.Name="跳过重复选框" MinHeight="26" Padding="6,1"><SymbolIcon Symbol="Copy"/></ToggleButton></StackPanel>
+   <Grid Grid.Row="1" Background="{ThemeResource LayerFillColorDefaultBrush}">
+   <ScrollViewer ZoomMode="Enabled" MinZoomFactor="0.1" MaxZoomFactor="5" HorizontalScrollMode="Enabled" HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Auto" x:Name="Viewport">
+   <Grid x:Name="Picture" HorizontalAlignment="Center" VerticalAlignment="Center" Tapped="Pick" PointerMoved="Measure"><Image x:Name="Screen" Stretch="Fill"/><Canvas IsHitTestVisible="False"><Image x:Name="WindowImage" Stretch="Fill"/></Canvas><Canvas x:Name="Overlay" IsHitTestVisible="False"/></Grid>
+  </ScrollViewer>
+  <Canvas x:Name="Scene" Background="#282828" Visibility="Collapsed"/>
+  <Button x:Name="ResetView" Visibility="Collapsed" VerticalAlignment="Top" HorizontalAlignment="Right" Margin="8" Click="ResetScene" ToolTipService.ToolTip="重置视角" AutomationProperties.Name="重置视角"><FontIcon Glyph="&#xE72C;" FontSize="14"/></Button>
+  <Border x:Name="CanvasTools" Style="{StaticResource Panel}" VerticalAlignment="Bottom" HorizontalAlignment="Right" Margin="8" Padding="2" Background="{ThemeResource SolidBackgroundFillColorBaseBrush}"><StackPanel Orientation="Horizontal">
+   <Button Click="Zoom" Tag="out" AutomationProperties.Name="缩小" ToolTipService.ToolTip="缩小" Padding="5,2" MinHeight="28" MinWidth="28"><FontIcon Glyph="&#xE71F;" FontSize="14"/></Button>
+   <Button Click="Zoom" Tag="in" AutomationProperties.Name="放大" ToolTipService.ToolTip="放大" Padding="5,2" MinHeight="28" MinWidth="28"><FontIcon Glyph="&#xE8A3;" FontSize="14"/></Button>
+   <Button Click="Fit" AutomationProperties.Name="适合窗口" ToolTipService.ToolTip="适合窗口" Padding="5,2" MinHeight="28" MinWidth="28"><FontIcon Glyph="&#xE740;" FontSize="14"/></Button>
+   <ToggleButton x:Name="PanTool" Click="ChooseTool" AutomationProperties.Name="拖拽" ToolTipService.ToolTip="拖拽" Padding="5,2" MinHeight="28" MinWidth="28"><FontIcon Glyph="&#xE815;" FontSize="14"/></ToggleButton>
+   <ToggleButton x:Name="SelectTool" Click="ChooseTool" IsChecked="True" AutomationProperties.Name="选择" ToolTipService.ToolTip="选择" Padding="5,2" MinHeight="28" MinWidth="28"><FontIcon Glyph="&#xE7C9;" FontSize="14"/></ToggleButton>
+   <ToggleButton x:Name="ColorPick" Click="ChooseTool" AutomationProperties.Name="取色" ToolTipService.ToolTip="取色" Padding="5,2" MinHeight="28" MinWidth="28"><FontIcon Glyph="&#xEF3C;" FontSize="14"/></ToggleButton>
+   <Button Click="ParentNode" AutomationProperties.Name="父组件" ToolTipService.ToolTip="父组件" Padding="5,2" MinHeight="28" MinWidth="28"><FontIcon Glyph="&#xE74A;" FontSize="14"/></Button>
+   <ToggleButton x:Name="Frames" Click="Redraw" AutomationProperties.Name="线框" ToolTipService.ToolTip="线框" Padding="5,2" MinHeight="28" MinWidth="28"><FontIcon Glyph="&#xE91B;" FontSize="14"/></ToggleButton>
+  </StackPanel></Border>
+  <TextBlock x:Name="EmptyCanvas" Text="尚未获取界面" IsHitTestVisible="False" VerticalAlignment="Center" HorizontalAlignment="Center" Opacity="0.6"/>
+  </Grid></Grid></Border>
+  <Border Grid.Column="2" Style="{StaticResource Panel}" Padding="10,4"><Grid><Grid.RowDefinitions><RowDefinition Height="32"/><RowDefinition/></Grid.RowDefinitions>
+   <TextBlock Text="组件属性" VerticalAlignment="Center" FontWeight="SemiBold"/>
+   <Button Content="JSON" HorizontalAlignment="Right" Style="{StaticResource Tool}" AutomationProperties.Name="采集 JSON"><Button.Flyout><MenuFlyout><MenuFlyoutItem Text="查看 JSON" Click="ShowJson"/><MenuFlyoutItem Text="导出 JSON" Click="Export"/></MenuFlyout></Button.Flyout></Button>
+   <TextBlock x:Name="NoSelection" Grid.Row="1" Text="选择组件以查看属性" HorizontalAlignment="Center" VerticalAlignment="Center" Opacity="0.6"/>
+   <ScrollViewer Grid.Row="1" x:Name="PropertyPane" Visibility="Collapsed"><StackPanel Spacing="6"><TextBlock x:Name="Heading" FontSize="17" FontWeight="SemiBold" TextWrapping="Wrap"/>
+   <TextBlock x:Name="Location" IsTextSelectionEnabled="True" TextWrapping="Wrap"/><ListView x:Name="PropertyTab" SelectionChanged="TabChanged" SelectionMode="Single" ScrollViewer.HorizontalScrollMode="Enabled" ScrollViewer.HorizontalScrollBarVisibility="Auto">
+   <ListView.ItemsPanel><ItemsPanelTemplate><ItemsStackPanel Orientation="Horizontal"/></ItemsPanelTemplate></ListView.ItemsPanel>
+   <ListView.ItemContainerStyle><Style TargetType="ListViewItem"><Setter Property="Padding" Value="5,2"/><Setter Property="MinWidth" Value="32"/><Setter Property="MinHeight" Value="28"/><Setter Property="FontSize" Value="12"/></Style></ListView.ItemContainerStyle></ListView>
+   <Button x:Name="SourceButton" Content="打开源码" Click="OpenSource"/><StackPanel x:Name="VerifyPane"><TextBox x:Name="ExpectedText" Header="点击后应出现的文本"/><Button Content="点击一次并验证" Click="VerifyClick"/></StackPanel><StackPanel x:Name="Fields"/></StackPanel></ScrollViewer></Grid></Border>
+  <Thumb Tag="tree" Width="6" HorizontalAlignment="Right" Margin="0,0,-6,0" DragDelta="Resize"/>
+  <Thumb Grid.Column="2" Tag="info" Width="6" HorizontalAlignment="Left" Margin="-6,0,0,0" DragDelta="Resize"/>
+ </Grid>
+ <Thumb Grid.Row="3" Tag="issues" Height="6" VerticalAlignment="Top" Margin="0,-8,0,0" DragDelta="Resize"/>
+ <Grid Grid.Row="3" ColumnSpacing="5"><Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition/><ColumnDefinition/></Grid.ColumnDefinitions>
+  <Border Style="{StaticResource Panel}" Padding="9,4"><Grid><Grid.RowDefinitions><RowDefinition Height="30"/><RowDefinition/></Grid.RowDefinitions>
+   <TextBlock x:Name="IssueTitle" Text="问题列表 · 0" FontWeight="SemiBold" VerticalAlignment="Center"/>
+   <StackPanel HorizontalAlignment="Right" Orientation="Horizontal"><Button Content="撤销" Click="Undo" Style="{StaticResource Tool}"/><Button Click="ClearIssues" Style="{StaticResource Tool}" AutomationProperties.Name="清空问题"><SymbolIcon Symbol="Delete"/></Button></StackPanel>
+   <ListView Grid.Row="1" x:Name="Issues" Margin="0,0,0,26" ItemClick="IssueClicked" IsItemClickEnabled="True"/>
+   <TextBlock Grid.Row="1" x:Name="NoIssues" Text="还没有问题" Opacity="0.6" VerticalAlignment="Center" HorizontalAlignment="Center"/>
+   <Button Grid.Row="1" Content="复制全部" Click="CopyAll" HorizontalAlignment="Right" VerticalAlignment="Bottom" Style="{StaticResource Tool}"/></Grid></Border>
+  <Border Grid.Column="1" Style="{StaticResource Panel}" Padding="8,4"><Grid RowSpacing="2"><Grid.RowDefinitions><RowDefinition/><RowDefinition Height="28"/></Grid.RowDefinitions>
+  <TextBox x:Name="Preview" Header="AI 定位文本" BorderThickness="0" Background="Transparent" IsReadOnly="True" TextWrapping="Wrap" AcceptsReturn="True"/>
+  <TextBlock Grid.Row="1" x:Name="TokenCount" VerticalAlignment="Center" FontSize="10"/><Button Grid.Row="1" Content="复制当前" Click="CopyCurrent" HorizontalAlignment="Right" Style="{StaticResource Tool}"/></Grid></Border>
+  <Border Grid.Column="2" Style="{StaticResource Panel}" Padding="9,5"><TextBox x:Name="Description" Header="问题描述" PlaceholderText="选择组件后输入描述" TextChanged="Edit" TextWrapping="Wrap" AcceptsReturn="True"/></Border>
+ </Grid>
+ <TextBlock Grid.Row="4" x:Name="Status" TextWrapping="Wrap" IsTextSelectionEnabled="True"/>
+</Grid>
+</Window>

@@ -13,3 +13,13 @@ builds:
         mv "$work/CompScope-macOS.zip" macOS/dist/CompScope-macOS.zip
     artifacts:
       compscope-macos: macOS/dist/CompScope-macOS.zip
+  windows:
+    command:
+      - powershell.exe
+      - -NoProfile
+      - -ExecutionPolicy
+      - Bypass
+      - -File
+      - windows/scripts/build.ps1
+    artifacts:
+      compscope-windows: windows/dist/CompScope-Windows.msixbundle

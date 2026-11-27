@@ -6,3 +6,7 @@ macOS/DerivedData/
 **/xcuserdata/
 **/.codegraph/
 **/.idea/
+
+windows/bin/
+windows/obj/
+windows/dist/
