@@ -58,7 +58,7 @@ plugins { id("top.cyclops.compose-inspector") }
 
 ## 编译期签名索引插件
 
-在应用模块应用插件，CompScope 会从这个 debug 变体的项目字节码和依赖 JAR 中提取 Compose 返回值声明，将结果打入 APK 的 `assets/composeinspect/return-index-v1`。首次抓取时，采集器在 socket 工作线程优先读取这个索引。插件与 SDK 可从 Maven 仓库接入：
+当前工作区的插件读取该变体即将打包的 DEX，按与采集器相同的规则生成返回值声明和插槽转发声明，写入 `assets/composeinspect/declarations-v2`。首次抓取时，桌面下发的采集器在 socket 工作线程读取并校验两组声明，后续请求复用内存索引。旧采集器仍可读取随包的 `return-index-v1`。插件与 SDK 可从 Maven 仓库接入：
 
 ```kotlin
 // 应用模块 build.gradle.kts
@@ -85,7 +85,7 @@ android {
 }
 ```
 
-开关作用于该 build type 的所有产品风味，同时控制插件添加的 SDK 依赖和签名索引任务。显式开启的构建类型只有在未混淆且应用无动态特性模块时生成索引。不可调试 APK 需要显式开启开关，并使用含此功能的插件和 SDK 重新构建、安装，才能通过 ADB 抓取。插件在 AGP 9.2.1 上验证。安装了多个 APK 的应用保守地使用设备端现有路径，缺少或损坏的随包索引也会回退。Gradle 按输入复用任务结果；任务重跑时按 JAR 内容哈希复用签名分析，并重新合并全局的同名冲突。
+开关作用于该 build type 的所有产品风味，同时控制插件添加的 SDK 依赖和签名索引任务。显式开启的构建类型只有在未混淆且应用无动态特性模块时生成索引。不可调试 APK 需要显式开启开关，并使用含此功能的插件和 SDK 重新构建、安装，才能通过 ADB 抓取。插件在 AGP 9.2.1 上验证。安装了多个 APK 的应用保守地使用设备端现有路径，缺少或损坏的随包索引也会回退。Gradle 按 DEX 输入复用索引任务结果。AGP 缺少对应的打包接口时，插件沿用基于类文件的返回值索引，首次抓取由设备补全插槽声明。
 
 开启 R8 和资源压缩时，宿主 APK 需要保留动态采集器使用的 Compose 类型、成员和 View 标签 ID。SDK AAR 会通过 consumer rules 提供这些规则。使用旧版 SDK 时，可以把 [consumer-rules.pro](inspector-sdk/consumer-rules.pro) 加入启用检查的构建类型的 `proguardFiles`，然后重新构建并安装业务 APK。
 

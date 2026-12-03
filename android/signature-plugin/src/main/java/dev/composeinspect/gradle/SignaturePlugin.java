@@ -6,6 +6,7 @@ import com.android.build.api.variant.ApplicationAndroidComponentsExtension;
 import com.android.build.api.variant.ApplicationVariant;
 import com.android.build.api.variant.ScopedArtifacts;
 import org.gradle.api.Action;
+import org.gradle.api.file.FileCollection;
 import org.gradle.api.GradleException;
 import org.gradle.api.Plugin;
 import org.gradle.api.Project;
@@ -41,6 +42,19 @@ public class SignaturePlugin implements Plugin<Project> {
                 }
                 var app = project.getExtensions().getByType(ApplicationExtension.class);
                 if (variant.isMinifyEnabled() || !app.getDynamicFeatures().isEmpty()) return;
+                FileCollection dex = null;
+                try {
+                    dex = PackagingDex.inputs(variant);
+                } catch (LinkageError unavailable) {
+                    project.getLogger().info("Final DEX inputs unavailable on this AGP", unavailable);
+                }
+                if (dex != null) {
+                    var inputs = dex;
+                    var complete = project.getTasks().register("generate" + suffix + "ComposeDeclarationIndex",
+                            GenerateDeclarationIndex.class, task -> task.getDexFolders().from(inputs));
+                    variant.getSources().getAssets().addGeneratedSourceDirectory(complete, GenerateDeclarationIndex::getAssets);
+                    return;
+                }
                 var task = project.getTasks().register("generate" + suffix + "ComposeReturnIndex", GenerateReturnIndex.class, index ->
                     index.getJarCache().set(project.getLayout().getBuildDirectory().dir("intermediates/composeReturnIndex/" + name)));
                 variant.getArtifacts().forScope(ScopedArtifacts.Scope.ALL).use(task)

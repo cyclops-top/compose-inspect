@@ -6,8 +6,8 @@ enum SnapshotProtobuf {
     static func decode(_ data: Data) throws -> [String: InspectorJSON] {
         guard data.count <= 32 * 1024 * 1024 else { throw malformed }
         let frame = try Compscope_Snapshot(serializedBytes: data)
-        // The writer may finish closing up to 512 containers after its last value.
-        guard frame.events.count <= 2_000_000 + 512, frame.references.count <= frame.events.count else { throw malformed }
+        // The writer may finish closing open containers after its last value.
+        guard frame.events.count <= 2_000_000 + InspectorJSONContainer.maxDepth, frame.references.count <= frame.events.count else { throw malformed }
         var eventIndex = 0
         var refIndex = 0
         var expandedBytes = 0
@@ -31,46 +31,46 @@ enum SnapshotProtobuf {
             return frame.events[eventIndex]
         }
 
-        func read(_ event: Compscope_Snapshot.Event, depth: Int) throws -> InspectorJSON {
-            guard depth < 512 else { throw malformed }
-            switch event {
-            case .null: return .null
-            case .false: return .bool(false)
-            case .true: return .bool(true)
-            case .string: return .string(try reference().1)
-            case .number:
-                let (id, token) = try reference()
-                if numbers.insert(id).inserted {
-                    guard token.utf8.count <= 128, let first = token.utf8.first,
-                          first == 45 || (48...57).contains(first),
-                          try InspectorJSON.parse(Data(token.utf8)) == .number(token) else { throw malformed }
+        var stack: [InspectorJSONContainer] = []
+        while true {
+            let event = try next()
+            var value: InspectorJSON
+            if event == .end {
+                guard let closed = stack.popLast(), closed.key == nil else { throw malformed }
+                value = closed.value
+            } else if let parent = stack.last, parent.isObject, parent.key == nil {
+                guard event == .key else { throw malformed }
+                parent.key = try reference().1
+                continue
+            } else {
+                guard stack.count < InspectorJSONContainer.maxDepth else { throw malformed }
+                switch event {
+                case .object, .array:
+                    stack.append(InspectorJSONContainer(isObject: event == .object))
+                    continue
+                case .null: value = .null
+                case .false: value = .bool(false)
+                case .true: value = .bool(true)
+                case .string: value = .string(try reference().1)
+                case .number:
+                    let (id, token) = try reference()
+                    if numbers.insert(id).inserted {
+                        guard token.utf8.count <= 128, let first = token.utf8.first,
+                              first == 45 || (48...57).contains(first),
+                              try InspectorJSON.parse(Data(token.utf8)) == .number(token) else { throw malformed }
+                    }
+                    value = .number(token)
+                default: throw malformed
                 }
-                return .number(token)
-            case .object:
-                var object: [String: InspectorJSON] = [:]
-                var field = try next()
-                while field != .end {
-                    guard field == .key else { throw malformed }
-                    let key = try reference().1
-                    object[key] = try read(next(), depth: depth + 1)
-                    field = try next()
-                }
-                return .object(object)
-            case .array:
-                var array: [InspectorJSON] = []
-                var item = try next()
-                while item != .end {
-                    array.append(try read(item, depth: depth + 1))
-                    item = try next()
-                }
-                return .array(array)
-            default: throw malformed
+            }
+            if let parent = stack.last {
+                parent.append(value)
+            } else {
+                guard let root = value.object, eventIndex == frame.events.count,
+                      refIndex == frame.references.count else { throw malformed }
+                return root
             }
         }
-
-        guard let root = try read(next(), depth: 0).object, eventIndex == frame.events.count,
-              refIndex == frame.references.count else { throw malformed }
-        return root
     }
 
     private static var malformed: CommandFailure { .failed("SDK Protobuf 快照格式无效或超过大小限制。") }

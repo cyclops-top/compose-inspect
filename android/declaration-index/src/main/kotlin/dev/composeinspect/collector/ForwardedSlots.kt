@@ -20,7 +20,8 @@ internal class ForwardedSlots {
     fun inspect(method: Method, source: String, targets: InvokeTargets) {
         if (AccessFlags.SYNTHETIC.isSet(method.accessFlags) || "\$lambda\$" in method.name) return
         val key = ComposableReturns.Declaration(source, method.name.substringBefore('-').substringBefore('$'))
-        if (key in ambiguous) return
+        // A caller targets a specific overload. Keep its proof even when the source
+        // name is ambiguous so cross-DEX resolution is independent of scan order.
         val calls = forwardingCalls(method, targets)
         if (calls == null) {
             ambiguous += key

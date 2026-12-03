@@ -102,10 +102,29 @@ public indirect enum InspectorJSON: Codable, Equatable, Sendable {
     }
     public static func parse(_ data: Data) throws -> InspectorJSON {
         var parser = JSONParser(bytes: Array(data))
-        let result = try parser.value(depth: 0)
+        let result = try parser.value()
         parser.whitespace()
         guard parser.index == parser.bytes.count else { throw parser.error("JSON 尾部包含多余内容") }
         return result
+    }
+}
+
+// JSON and the flat Protobuf event stream both build the same nested model.
+final class InspectorJSONContainer {
+    static let maxDepth = 2048
+    let isObject: Bool
+    var key: String?
+    private var fields: [String: InspectorJSON] = [:]
+    private var elements: [InspectorJSON] = []
+    init(isObject: Bool) { self.isObject = isObject }
+    var value: InspectorJSON { isObject ? .object(fields) : .array(elements) }
+    func append(_ child: InspectorJSON) {
+        if let key {
+            fields[key] = child
+            self.key = nil
+        } else {
+            elements.append(child)
+        }
     }
 }
 
@@ -122,34 +141,50 @@ private struct JSONParser {
         }
     }
     mutating func take(_ char: UInt8) -> Bool { whitespace(); if index < bytes.count && bytes[index] == char { index += 1; return true }; return false }
-    mutating func value(depth: Int) throws -> InspectorJSON {
+    mutating func readKey() throws -> String {
         whitespace()
-        guard depth < 512, index < bytes.count else { throw error("JSON 不完整或嵌套过深") }
-        switch bytes[index] {
-        case 123:
-            index += 1; var values: [String: InspectorJSON] = [:]
-            if take(125) { return .object(values) }
-            while true {
-                whitespace(); let key = try string()
-                guard take(58) else { throw error("对象缺少冒号") }
-                values[key] = try value(depth: depth + 1)
-                if take(125) { return .object(values) }
-                guard take(44) else { throw error("对象缺少逗号") }
+        let key = try string()
+        guard take(58) else { throw error("对象缺少冒号") }
+        return key
+    }
+
+    mutating func value() throws -> InspectorJSON {
+        var stack: [InspectorJSONContainer] = []
+        while true {
+            whitespace()
+            guard stack.count < InspectorJSONContainer.maxDepth, index < bytes.count else { throw error("JSON 不完整或嵌套过深") }
+            var child: InspectorJSON
+            switch bytes[index] {
+            case 123, 91:
+                let isObject = bytes[index] == 123
+                index += 1
+                if take(isObject ? 125 : 93) {
+                    child = isObject ? .object([:]) : .array([])
+                } else {
+                    let container = InspectorJSONContainer(isObject: isObject)
+                    if isObject { container.key = try readKey() }
+                    stack.append(container)
+                    continue
+                }
+            case 34: child = .string(try string())
+            case 116: try literal("true"); child = .bool(true)
+            case 102: try literal("false"); child = .bool(false)
+            case 110: try literal("null"); child = .null
+            case 45, 48...57: child = .number(try number())
+            default: throw error("无效的 JSON 值")
             }
-        case 91:
-            index += 1; var values: [InspectorJSON] = []
-            if take(93) { return .array(values) }
             while true {
-                values.append(try value(depth: depth + 1))
-                if take(93) { return .array(values) }
-                guard take(44) else { throw error("数组缺少逗号") }
+                guard let parent = stack.last else { return child }
+                parent.append(child)
+                if take(parent.isObject ? 125 : 93) {
+                    stack.removeLast()
+                    child = parent.value
+                } else {
+                    guard take(44) else { throw error("缺少逗号") }
+                    if parent.isObject { parent.key = try readKey() }
+                    break
+                }
             }
-        case 34: return .string(try string())
-        case 116: try literal("true"); return .bool(true)
-        case 102: try literal("false"); return .bool(false)
-        case 110: try literal("null"); return .null
-        case 45, 48...57: return .number(try number())
-        default: throw error("无效的 JSON 值")
         }
     }
     mutating func string() throws -> String {

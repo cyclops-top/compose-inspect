@@ -5,6 +5,9 @@ android {
     defaultConfig { minSdk = 26 }
     compileOptions { sourceCompatibility = JavaVersion.VERSION_17; targetCompatibility = JavaVersion.VERSION_17 }
 }
+androidComponents.onVariants { variant ->
+    variant.sources.kotlin?.addStaticSourceDirectory("../declaration-index/src/main/kotlin")
+}
 val composeVersion = providers.gradleProperty("composeVersion").getOrElse("1.12.1")
 
 dependencies {

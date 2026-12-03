@@ -5,6 +5,7 @@ import android.app.Application
 import android.os.Handler
 import android.os.Looper
 import dev.composeinspect.collector.ComposableReturns
+import dev.composeinspect.collector.fromInstalledApks
 import dev.composeinspect.collector.ComposeCollector
 import dev.composeinspect.protocol.CollectorEntry
 import org.json.JSONObject

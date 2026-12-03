@@ -2,6 +2,7 @@ package dev.composeinspect.payload
 
 import dev.composeinspect.protocol.JsonFields
 import java.io.ByteArrayOutputStream
+import java.util.ArrayDeque
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -15,7 +16,7 @@ internal class SnapshotProtobuf {
     private val numbers = HashMap<Number, Int>()
 
     fun encode(root: JSONObject): ByteArray {
-        visit(root, 0)
+        visit(root)
         message.write(18) // field 2, packed Event
         message.varint(events.size())
         events.writeTo(message)
@@ -40,47 +41,65 @@ internal class SnapshotProtobuf {
         references.varint(stringId(name))
     }
 
-    private fun visit(value: Any?, depth: Int) {
-        require(depth < 512 && events.size() < MAX_EVENTS) { "Snapshot exceeds traversal limit" }
-        when {
-            value == null || value === JSONObject.NULL -> events.write(NULL)
-            value is Boolean -> events.write(if (value) TRUE else FALSE)
-            value is String -> {
-                events.write(STRING)
-                references.varint(stringId(value))
-            }
-            value is Number -> {
-                events.write(NUMBER)
-                references.varint(numbers.getOrPut(value) { stringId(JSONObject.numberToString(value)) })
-            }
-            value is JsonFields -> {
-                events.write(OBJECT)
-                val keys = value.jsonKeys
-                for (i in keys.indices) if (value.includeJsonField(i)) {
-                    key(keys[i])
-                    visit(value.jsonValue(i), depth + 1)
+    private inner class Cursor(private val container: Any) {
+        private val names = (container as? JSONObject)?.keys()
+        private var index = 0
+
+        fun next(): Any? {
+            when (container) {
+                is JsonFields -> {
+                    val keys = container.jsonKeys
+                    while (index < keys.size) {
+                        val field = index++
+                        if (container.includeJsonField(field)) {
+                            key(keys[field])
+                            return container.jsonValue(field)
+                        }
+                    }
                 }
-                events.write(END)
-            }
-            value is JSONObject -> {
-                events.write(OBJECT)
-                for (name in value.keys()) {
+                is JSONObject -> if (names!!.hasNext()) {
+                    val name = names.next()
                     key(name)
-                    visit(value.get(name), depth + 1)
+                    return container.get(name)
                 }
+                is List<*> -> if (index < container.size) return container[index++]
+                is JSONArray -> if (index < container.length()) return container.get(index++)
+            }
+            return exhausted
+        }
+    }
+
+    private fun visit(root: JSONObject) {
+        val stack = ArrayDeque<Cursor>()
+        var value: Any? = root
+        while (true) {
+            require(stack.size < MAX_DEPTH) { "Snapshot exceeds nesting limit" }
+            require(events.size() < MAX_EVENTS) { "Snapshot exceeds event limit" }
+            when (value) {
+                null, JSONObject.NULL -> events.write(NULL)
+                is Boolean -> events.write(if (value) TRUE else FALSE)
+                is String -> {
+                    events.write(STRING)
+                    references.varint(stringId(value))
+                }
+                is Number -> {
+                    events.write(NUMBER)
+                    val number = value
+                    references.varint(numbers.getOrPut(number) { stringId(JSONObject.numberToString(number)) })
+                }
+                is JsonFields, is JSONObject, is List<*>, is JSONArray -> {
+                    events.write(if (value is JsonFields || value is JSONObject) OBJECT else ARRAY)
+                    stack.addLast(Cursor(value))
+                }
+                else -> error("Unsupported capture value: ${value.javaClass.name}")
+            }
+            while (true) {
+                val cursor = stack.peekLast() ?: return
+                value = cursor.next()
+                if (value !== exhausted) break
+                stack.removeLast()
                 events.write(END)
             }
-            value is List<*> -> {
-                events.write(ARRAY)
-                for (child in value) visit(child, depth + 1)
-                events.write(END)
-            }
-            value is JSONArray -> {
-                events.write(ARRAY)
-                for (i in 0 until value.length()) visit(value.get(i), depth + 1)
-                events.write(END)
-            }
-            else -> error("Unsupported capture value: ${value.javaClass.name}")
         }
     }
 
@@ -95,6 +114,8 @@ internal class SnapshotProtobuf {
 
     private companion object {
         const val MAX_BYTES = 16 * 1024 * 1024
+        val exhausted = Any()
+        const val MAX_DEPTH = 2048
         const val MAX_EVENTS = 2_000_000
         const val NULL = 0
         const val FALSE = 1

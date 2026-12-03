@@ -33,6 +33,7 @@ def apk_check(path, expected):
     with ZipFile(path) as archive:
         dex = b"".join(archive.read(name) for name in archive.namelist() if name.endswith(".dex"))
         manifest = archive.read("AndroidManifest.xml")
+        assert ("assets/composeinspect/declarations-v2" in archive.namelist()) == expected
         assert ("assets/composeinspect/return-index-v1" in archive.namelist()) == expected
     initializer = "dev.composeinspect.sdk.InspectorInitializer"
     present = ("L" + initializer.replace(".", "/") + ";").encode() in dex
