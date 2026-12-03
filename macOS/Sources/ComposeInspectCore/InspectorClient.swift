@@ -106,7 +106,33 @@ public struct CaptureMetadata: Codable, Equatable, Sendable {
     public let startedAt: Date
     public let finishedAt: Date
     public let diagnostics: [String]
-    public let baselineJSON: Data
+    private enum Baseline: Codable, Equatable {
+        case bytes(Data)
+        case document(InspectorDocument)
+
+        var data: Data {
+            switch self {
+            case .bytes(let bytes): bytes
+            case .document(let document): document.originalJSON
+            }
+        }
+        init(from decoder: Decoder) throws {
+            self = .bytes(try decoder.singleValueContainer().decode(Data.self))
+        }
+        func encode(to encoder: Encoder) throws {
+            var container = encoder.singleValueContainer()
+            try container.encode(data)
+        }
+        static func == (lhs: Self, rhs: Self) -> Bool {
+            if case .document(let a) = lhs, case .document(let b) = rhs { return a == b }
+            return lhs.data == rhs.data
+        }
+    }
+    private enum CodingKeys: String, CodingKey {
+        case serial, packageName, startedAt, finishedAt, diagnostics, baseline = "baselineJSON"
+    }
+    private let baseline: Baseline
+    public var baselineJSON: Data { baseline.data }
 
     public init(serial: String, packageName: String, startedAt: Date, finishedAt: Date,
                 diagnostics: [String], baselineJSON: Data) {
@@ -115,7 +141,17 @@ public struct CaptureMetadata: Codable, Equatable, Sendable {
         self.startedAt = startedAt
         self.finishedAt = finishedAt
         self.diagnostics = diagnostics
-        self.baselineJSON = baselineJSON
+        self.baseline = .bytes(baselineJSON)
+    }
+
+    init(serial: String, packageName: String, startedAt: Date, finishedAt: Date,
+         diagnostics: [String], document: InspectorDocument) {
+        self.serial = serial
+        self.packageName = packageName
+        self.startedAt = startedAt
+        self.finishedAt = finishedAt
+        self.diagnostics = diagnostics
+        baseline = .document(document)
     }
 }
 

@@ -24,6 +24,7 @@ class ValueEncoder {
     // One encoder per capture: reuse reflection metadata, never retain application values.
     private val fieldsByClass = HashMap<Class<*>, List<java.lang.reflect.Field>>()
     private val styles = LayoutStyles()
+    private val textStyles = IdentityHashMap<TextStyle, JSONObject>()
     internal fun encodeCaptured(value: Any?): Any {
         val type = value?.javaClass?.name ?: "null"
         return when (value) {
@@ -35,6 +36,7 @@ class ValueEncoder {
             is Char -> ScalarValueDto(type, value.toString())
             is Enum<*> -> ScalarValueDto(type, value.name)
             is Function<*> -> OpaqueValueDto(type, "function")
+            is TextStyle -> textStyles.getOrPut(value) { encode(value) }
             else -> encode(value)
         }
     }
@@ -53,7 +55,7 @@ class ValueEncoder {
             is Enum<*> -> return result.put("value", value.name)
             is Function<*> -> return result.put("opaque", true).put("reason", "function")
             is Color -> return if (value == Color.Unspecified) result.put("opaque", true).put("reason", "unspecified Color")
-                else result.put("value", "#%08X".format(java.util.Locale.ROOT, value.toArgb()))
+                else result.put("value", "#" + Integer.toHexString(value.toArgb()).uppercase().padStart(8, '0'))
             is TextUnit -> return if (value.type == TextUnitType.Unspecified || !value.value.isFinite())
                 result.put("opaque", true).put("reason", "unspecified TextUnit")
                 else result.put("value", JSONObject().put("value", value.value)

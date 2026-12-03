@@ -87,6 +87,8 @@ android {
 
 开关作用于该 build type 的所有产品风味，同时控制插件添加的 SDK 依赖和签名索引任务。显式开启的构建类型只有在未混淆且应用无动态特性模块时生成索引。不可调试 APK 需要显式开启开关，并使用含此功能的插件和 SDK 重新构建、安装，才能通过 ADB 抓取。插件在 AGP 9.2.1 上验证。安装了多个 APK 的应用保守地使用设备端现有路径，缺少或损坏的随包索引也会回退。Gradle 按输入复用任务结果；任务重跑时按 JAR 内容哈希复用签名分析，并重新合并全局的同名冲突。
 
+开启 R8 和资源压缩时，宿主 APK 需要保留动态采集器使用的 Compose 类型、成员和 View 标签 ID。SDK AAR 会通过 consumer rules 提供这些规则。使用旧版 SDK 时，可以把 [consumer-rules.pro](inspector-sdk/consumer-rules.pro) 加入启用检查的构建类型的 `proguardFiles`，然后重新构建并安装业务 APK。
+
 验证同一 APK 的 DEX 与随包索引时，先生成 APK，再运行比对：
 
 ```sh
@@ -162,7 +164,7 @@ Android SDK 源码采用本目录 `LICENSE` 中的 Apache-2.0。
 
 升级采集 SDK 后，重新构建并安装业务应用的调试包。
 
-- `hello` 声明 `gzip-json-v1` 时，新 macOS 客户端发送 `capture-gzip`。响应为 4 字节大端压缩长度 + 单个 gzip member，解压后仍为完整、以换行结尾的原始 JSON。桌面端支持运行时 SDK 0.1.3、0.1.4 和 0.1.5-SNAPSHOT、协议 1 和压缩采集能力。
+- `capture-gzip` 使用 4 字节大端长度和一个 gzip member。macOS 完整详情抓取在采集器声明 `snapshot-protobuf-v1` 时设置 `snapshotFormat`。解压后的内容依次为一行 JSON 响应头、`snapshotBytes` 字节的 [Protobuf 快照](collector-payload/src/main/proto/snapshot.proto)、按窗口顺序排列的 PNG 和结束换行。启动器在响应头附加包名、PID、SDK 和协议版本。未请求新格式的客户端继续获得原有 JSON 与窗口附件。
 - Compose/View 状态只在主线程读取；对象字段元数据仅在单次采集中缓存，实际值始终重新读取。编码、快速压缩和 socket 写入在 SDK 工作线程执行。
 - macOS 复用已解析文档，避免规范化数据再次解析；截图 I/O 与原始 JSON 解析并行。压缩输入与解压输出均有大小限制，CRC、截断、额外数据会报错。
 - `tools/capture.py` 默认写紧凑 JSON，`--pretty` 才生成缩进输出。深层树的缩进文件可能远大于实际传输数据，不应用作传输性能基线。

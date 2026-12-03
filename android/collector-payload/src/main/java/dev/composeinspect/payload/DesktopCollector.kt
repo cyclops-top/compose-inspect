@@ -13,7 +13,7 @@ import java.util.concurrent.TimeUnit
 
 class DesktopCollector(private val app: Application) : CollectorEntry {
     override fun capabilities() = listOf("composition-tables", "call-source-locations", "gzip-json-v1",
-        "skip-overlays-v1", "source-only-v1", "geometry-only-v1", "component-details-v1") +
+        "skip-overlays-v1", "source-only-v1", "geometry-only-v1", "component-details-v1", "snapshot-protobuf-v1") +
         if (android.os.Build.VERSION.SDK_INT >= 34) listOf("window-images-v1") else emptyList()
 
     private val index by lazy {
@@ -52,6 +52,13 @@ class DesktopCollector(private val app: Application) : CollectorEntry {
         val response = try { task.get(15, TimeUnit.SECONDS) }
         finally { handler.removeCallbacks(task); task.cancel(false) }
         if (windowImages) attachments.addAll(copies.finish(response))
+        if (options.optString("snapshotFormat") == "snapshot-protobuf-v1" && options.getString("command") == "capture-gzip") {
+            val started = android.os.SystemClock.elapsedRealtimeNanos()
+            val bytes = SnapshotProtobuf().encode(response)
+            attachments.add(0, bytes)
+            return JSONObject().put("snapshotFormat", "snapshot-protobuf-v1").put("snapshotBytes", bytes.size)
+                .put("encodeMs", (android.os.SystemClock.elapsedRealtimeNanos() - started) / 1e6)
+        }
         return response
     }
 }

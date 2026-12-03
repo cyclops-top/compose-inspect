@@ -586,6 +586,9 @@ final class WorkspaceStore {
             let source = captured.snapshot
             guard source.captureMetadata?.serial == deviceSession.selectedSerial,
                   source.packageName == deviceSession.packageName else { return }
+            let windowCount = source.roots.count
+            deviceSession.progress = windowCount > 1 ? "正在准备 \(windowCount) 个窗口的预览…" : "正在准备界面预览…"
+            defer { deviceSession.progress = "" }
             try await applyCapture(captured, requiringCurrentTarget: true)
         }
         captureTask = task

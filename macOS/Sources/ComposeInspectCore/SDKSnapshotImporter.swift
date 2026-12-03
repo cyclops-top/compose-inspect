@@ -2,7 +2,7 @@ import Foundation
 import CoreGraphics
 
 /// Adapts SDK data to the same document and node model used by every workspace interaction.
-/// The untouched SDK response remains in sdkCapture (and capture metadata keeps the original bytes).
+/// sdkCapture retains the complete SDK document for inspection and export.
 public enum SDKSnapshotImporter {
     public static func decode(_ data: Data, imageSize: CGSize, packageName: String) throws -> InspectorSnapshot {
         let document = try SDKInspectorClient.validateResponse(data, package: packageName)

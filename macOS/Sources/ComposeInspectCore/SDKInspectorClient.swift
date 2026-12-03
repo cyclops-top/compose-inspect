@@ -125,7 +125,6 @@ public struct SDKInspectorClient: Sendable {
         guard hello.root["capabilities"]?.array?.contains(.string("gzip-json-v1")) == true else {
             throw CommandFailure.failed("SDK 缺少压缩采集能力，请使用 SDK \(Self.supportedSDKVersion)。")
         }
-        await progress("通过 SDK 读取组件树…")
         let readStarted = Date()
         let paired = windowImages && hello.root["capabilities"]?.array?.contains(.string("window-images-v1")) == true
         let filterAtSource = onlySourceNodes && hello.root["capabilities"]?.array?.contains(.string("source-only-v1")) == true
@@ -135,15 +134,32 @@ public struct SDKInspectorClient: Sendable {
         if componentDetails && hello.root["capabilities"]?.array?.contains(.string("component-details-v1")) != true {
             throw CommandFailure.failed("目标应用的 SDK 不支持组件详情。请更新调试依赖并重新安装目标应用，或在设置中关闭“采集组件详情”。")
         }
+        await progress(paired ? "正在读取各窗口的组件树和截图…" : "通过 SDK 读取组件树…")
+        let useProtobuf = componentDetails && hello.root["capabilities"]?.array?.contains(.string("snapshot-protobuf-v1")) == true
+        if useProtobuf { collectorOptions["snapshotFormat"] = "snapshot-protobuf-v1" }
         async let screenResult: CommandOutput? = paired ? nil : adb.adb(["-s", serial, "shell", "-T", "screencap", "-p"])
         let payload = try await SDKTransport.request(port: port, command: "capture-gzip",
                                                   timeout: 20, collector: collectorOptions, compressed: true, componentDetails: componentDetails,
                                                   windowImages: paired, onlySourceNodes: filterAtSource, sourceKeys: filterAtSource ? sourceKeys : nil)
         let readFinished = Date()
-        let separator = paired ? payload.firstIndex(of: 10) : nil
+        let separator = (paired || useProtobuf) ? payload.firstIndex(of: 10) : nil
         let data = separator.map { Data(payload[..<$0]) } ?? payload
         var remaining = separator.map { payload.suffix(from: $0 + 1) } ?? Data()
-        let document = try Self.validateResponse(data, package: package, expectedPID: pid)
+        let header = try Self.validateResponse(data, package: package, expectedPID: pid)
+        let document: InspectorDocument
+        if useProtobuf {
+            guard header.root["snapshotFormat"]?.string == "snapshot-protobuf-v1",
+                  let count = header.root["snapshotBytes"]?.int64, count > 0, count <= remaining.count else {
+                throw CommandFailure.failed("SDK Protobuf 快照长度无效。")
+            }
+            var root = try SnapshotProtobuf.decode(remaining.prefix(Int(count)))
+            remaining = remaining.dropFirst(Int(count))
+            guard paired || remaining.isEmpty else { throw CommandFailure.failed("SDK 快照包含多余附件。") }
+            for key in ["protocolVersion", "sdkVersion", "pid", "packageName"] { root[key] = header.root[key] }
+            document = InspectorDocument(root: .object(root))
+        } else {
+            document = header
+        }
         guard document.root["geometryOnly"]?.boolean == !componentDetails else {
             throw CommandFailure.failed("目标 SDK 返回的采集模式与请求不符。")
         }
@@ -159,12 +175,13 @@ public struct SDKInspectorClient: Sendable {
             }
             size = CGSize(width: Int(w), height: Int(h))
         }
-        await progress("解析组件结构与边界…")
+        let windowCount = document.windows.count
+        await progress(windowCount > 1 ? "已读取 \(windowCount) 个窗口，正在解析组件结构与边界…" : "解析组件结构与边界…")
         let importStarted = Date()
         let snapshot = try SDKSnapshotImporter.decode(document, imageSize: size, packageName: package)
         let importFinished = Date()
         var logs = ["采集后端：SDK \(hello.root["sdkVersion"]?.string ?? "未知版本")。",
-                    "传输：gzip-json-v1 压缩响应。",
+                    useProtobuf ? "传输：Protobuf 字符串表，gzip 压缩。" : "传输：gzip-json-v1 压缩响应。",
                     String(format: "耗时：读取 %.2f 秒；截图与解析 %.2f 秒；建树 %.2f 秒。",
                            readFinished.timeIntervalSince(readStarted), importStarted.timeIntervalSince(readFinished),
                            importFinished.timeIntervalSince(importStarted)),
@@ -172,6 +189,9 @@ public struct SDKInspectorClient: Sendable {
                     paired ? "截图来源：SDK 独立窗口。" : "截图来源：ADB 整屏。"]
         logs.append(String(format: "耗时：SDK 握手与采集器准备 %.2f 秒。",
                            readStarted.timeIntervalSince(started)))
+        if useProtobuf, let ms = header.root["encodeMs"]?.double {
+            logs.append(String(format: "耗时：Android Protobuf 编码 %.0f 毫秒。", ms))
+        }
         if let collectorLog { logs.append(collectorLog) }
         logs.append(componentDetails ? "采集模式：组件详情（参数、样式与交互）。" : "采集模式：快速采集（结构、源码与边界）。")
         if onlySourceNodes {
@@ -194,7 +214,7 @@ public struct SDKInspectorClient: Sendable {
                                styles, tree, parameters))
         }
         let metadata = CaptureMetadata(serial: serial, packageName: package, startedAt: started, finishedAt: Date(),
-                                       diagnostics: logs, baselineJSON: data)
+                                       diagnostics: logs, document: document)
         try Task.checkCancellation()
         var images: [String: CapturedSnapshot.WindowImage] = [:]
         if paired {
@@ -206,7 +226,12 @@ public struct SDKInspectorClient: Sendable {
                 remaining = remaining.dropFirst(Int(count))
             }
             guard remaining.isEmpty else { throw CommandFailure.failed("SDK 窗口截图包含多余数据。") }
-            for root in snapshot.roots {
+            let roots = snapshot.roots
+            for (position, root) in roots.enumerated() {
+                try Task.checkCancellation()
+                if roots.count > 1 {
+                    await progress("正在处理窗口截图（\(position + 1)/\(roots.count)）…")
+                }
                 guard let index = snapshot.document?.window(for: root.id)?["sdkWindow"]?["captureIndex"]?.int64,
                       let windows = document.root["windows"]?.array, windows.indices.contains(Int(index)),
                       let offset = windows[Int(index)]["screenOffset"]?.array, offset.count == 2,

@@ -1,0 +1,22 @@
+syntax = "proto3";
+package compscope;
+
+// Columnar preorder traversal keeps arbitrarily nested component trees out of
+// Protobuf's message recursion. STRING, KEY and NUMBER consume one dictionary
+// index each. NUMBER references the original JSON number spelling.
+message Snapshot {
+  enum Event {
+    NULL = 0;
+    FALSE = 1;
+    TRUE = 2;
+    STRING = 3;
+    NUMBER = 4;
+    OBJECT = 5;
+    ARRAY = 6;
+    END = 7;
+    KEY = 8;
+  }
+  repeated string strings = 1;
+  repeated Event events = 2 [packed = true];
+  repeated uint32 references = 3 [packed = true];
+}

@@ -118,9 +118,10 @@ object ComposeCollector {
                                     1 -> children[0].nodes
                                     else -> children.flatMap { it.nodes }
                                 }
+                                val node = group.node
                                 val boundaries = when {
                                     !onlySourceNodes -> emptyList()
-                                    group.node != null -> listOf(Boundary(group.node!!, context.bounds))
+                                    node != null -> listOf(Boundary(node, context.bounds))
                                     children.isEmpty() -> emptyList()
                                     children.size == 1 -> children[0].boundaries
                                     else -> children.asSequence().flatMap { it.boundaries }.take(2).toList()
@@ -131,18 +132,19 @@ object ComposeCollector {
                                     attached.addAll(nested)
                                     descendants + nested.flatMap(::collectTable)
                                 }
-                                if (group.node == null && returnTypes.returnsValue(context.name, group.sourceInfo)) {
+                                val name = context.name
+                                val sourceInfo = group.sourceInfo
+                                if (node == null && returnTypes.returnsValue(name, sourceInfo)) {
                                     filteredValueCalls++
                                     return@collect Branch(allChildren, boundaries)
                                 }
-                                if (NonVisualCalls.shouldFlatten(context.name, group.node != null) ||
-                                    (group.node == null && returnTypes.forwardsSlot(context.name, group.sourceInfo))) {
+                                if (NonVisualCalls.shouldFlatten(name, node != null) ||
+                                    (node == null && returnTypes.forwardsSlot(name, sourceInfo))) {
                                     filteredCalls++
                                     return@collect Branch(allChildren, boundaries)
                                 }
-                                val name = context.name
-                                val location = context.location
-                                if (onlySourceNodes && (name.isNullOrEmpty() || location?.sourceFile.isNullOrBlank())) {
+                                val location = if (onlySourceNodes && name.isNullOrEmpty()) null else context.location
+                                if (onlySourceNodes && location?.sourceFile.isNullOrBlank()) {
                                     skippedWithoutSource++
                                     return@collect Branch(allChildren, boundaries)
                                 }
@@ -154,9 +156,9 @@ object ComposeCollector {
                                     }
                                 }
                                 val bounds = context.bounds
-                                if (group.node == null && allChildren.isEmpty() && boundaries.isEmpty() &&
+                                if (node == null && allChildren.isEmpty() && boundaries.isEmpty() &&
                                     bounds.width == 0 && bounds.height == 0 &&
-                                    NonVisualCalls.isKnownNonVisualLeaf(name, group.sourceInfo)) {
+                                    NonVisualCalls.isKnownNonVisualLeaf(name, sourceInfo)) {
                                     filteredCalls++
                                     return@collect Branch(allChildren, boundaries)
                                 }
@@ -166,14 +168,15 @@ object ComposeCollector {
                                 val fields = if (componentDetails) fieldsFor(name) else emptySet()
                                 val parameters = if (encoder != null && fields.isNotEmpty()) {
                                     val started = System.nanoTime()
-                                    context.parameters.filter { it.name in fields }.map { param ->
+                                    context.parameters.mapNotNull { param ->
+                                        if (param.name !in fields) return@mapNotNull null
                                         val value = LazyViewport.capture(name, param.name, param.value) ?: encoder.encodeCaptured(param.value)
                                         ParameterDto(param.name, value, param.inlineClass, param.fromDefault, param.static, param.compared, param.stable)
                                     }.also { parameterNanos += System.nanoTime() - started; parameterCount += it.size }
                                 } else emptyList()
                                 val layout = when {
                                     !componentDetails -> null
-                                    included == null -> group.node
+                                    included == null -> node
                                     else -> boundaries.singleOrNull()?.takeIf { it.bounds == bounds }?.layout
                                 }
                                 val interaction = if (layout != null && semantics != null) {
@@ -183,8 +186,8 @@ object ComposeCollector {
                                         catch (e: Exception) { null to e.javaClass.simpleName }
                                     }
                                 } else null
-                                Branch(listOf(NodeDto(name, if (group.node == null) "call" else "layout",
-                                    context.isInline, group.sourceInfo, box,
+                                Branch(listOf(NodeDto(name, if (node == null) "call" else "layout",
+                                    context.isInline, sourceInfo, box,
                                     location?.let { SourceDto(it.sourceFile, it.lineNumber, it.offset, it.length, it.packageHash) },
                                     allChildren, layout?.let(System::identityHashCode), interaction?.first, interaction?.second, parameters)), boundaries)
                             }, cache = contextCache)?.nodes.orEmpty()

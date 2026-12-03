@@ -3,9 +3,10 @@ package dev.composeinspect.collector
 import androidx.compose.ui.platform.InspectableValue
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.*
-import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.LayoutDirection
 import android.view.View
+import androidx.compose.foundation.shape.CornerBasedShape
+import androidx.compose.ui.layout.LayoutInfo
 import androidx.compose.ui.layout.LayoutCoordinates
 import java.lang.reflect.Field
 import java.lang.reflect.Method
@@ -43,10 +44,11 @@ class LayoutStyles internal constructor() {
     fun encodeShape(shape: Any): JSONObject? {
         val name = shape.javaClass.name
         if (isRectangle(name)) return JSONObject().put("type", name).put("value", "RectangleShape")
-        if (!name.startsWith("androidx.compose.foundation.shape.") || shape.javaClass.simpleName !in cornerShapes) return null
+        if (shape !is CornerBasedShape || shape.javaClass.simpleName !in cornerShapes ||
+            !name.startsWith("androidx.compose.foundation.shape.")) return null
         val values = JSONArray()
-        for (key in cornerNames) {
-            val corner = call(shape, "get" + key.replaceFirstChar { it.uppercaseChar() })
+        for ((index, corner) in corners(shape).withIndex()) {
+            val key = cornerNames[index]
             val encoded = JSONObject().put("type", corner.javaClass.name)
             val configuration = cornerConfiguration(corner)
             if (configuration != null) encoded.put("value", configuration)
@@ -76,19 +78,16 @@ class LayoutStyles internal constructor() {
     private fun visit(node: Any?, dx: Int, dy: Int, records: JSONArray, errors: JSONArray, visited: MutableSet<Any>, included: Set<Any>?) {
         if (node == null || !visited.add(node)) return
         if (included == null || node in included) try {
-            val coordinates = call(node, "getCoordinates")
-            if (call(coordinates, "isAttached") == true) {
+            val layout = node as LayoutInfo
+            val coordinates = layout.coordinates
+            if (coordinates.isAttached) {
                 val record = JSONObject().put("layoutIdentity", System.identityHashCode(node))
-                    .put("density", number(call(call(node, "getDensity"), "getDensity")))
+                    .put("density", layout.density.density.toDouble())
                     .put("contentBounds", bounds(coordinates, dx, dy))
                     .put("outerBounds", bounds(call(node, "getOuterCoordinator"), dx, dy))
                 val layers = JSONArray()
-                val infos = call(node, "getModifierInfo")
-                if (infos is Iterable<*>) {
-                    for (info in infos) {
-                        val modifier = call(info!!, "getModifier")
-                        layer(modifier, call(info, "getCoordinates"), node, dx, dy)?.let { layers.put(it) }
-                    }
+                for (info in layout.getModifierInfo()) {
+                    layer(info.modifier, info.coordinates, layout, dx, dy)?.let { layers.put(it) }
                 }
                 records.put(record.put("layers", layers))
             }
@@ -100,7 +99,7 @@ class LayoutStyles internal constructor() {
         list?.forEach { visit(it, dx, dy, records, errors, visited, included) }
     }
 
-    private fun layer(modifier: Any, coords: Any, node: Any, dx: Int, dy: Int): JSONObject? {
+    private fun layer(modifier: Any, coords: LayoutCoordinates, node: LayoutInfo, dx: Int, dy: Int): JSONObject? {
         val name = modifier.javaClass.name
         val simple = modifier.javaClass.simpleName
         val layout = name.startsWith("androidx.compose.foundation.layout.")
@@ -116,7 +115,7 @@ class LayoutStyles internal constructor() {
         val layer = JSONObject().put("name", name).put("bounds", bounds(coords, dx, dy)).put("kind", kind)
         when (kind) {
             "padding" -> {
-                val direction = call(node, "getLayoutDirection")
+                val direction = node.layoutDirection
                 val padding = if (simple == "PaddingElement") {
                     val swap = direction.toString() == "Rtl" && field(modifier, "rtlAware") != false
                     val start = number(field(modifier, "start"))
@@ -208,14 +207,14 @@ class LayoutStyles internal constructor() {
         if (isRectangle(name)) return result.put("kind", "rectangle")
         val simple = name.substringAfterLast('.')
         if (shape !is Shape) return result
-        val density = call(node, "getDensity")
-        val size = (call(coords, "getSize") as Number).toLong()
+        val density = (node as LayoutInfo).density
+        val size = CoordinateAccess.size(coords)
         val width = (size shr 32).toInt().toFloat()
         val height = size.toInt().toFloat()
         if (!name.startsWith("androidx.compose.foundation.shape.") || simple !in cornerShapes) {
             if (width <= 0 || height <= 0) return result
             try {
-                val outline = shape.createOutline(Size(width, height), call(node, "getLayoutDirection") as LayoutDirection, density as Density)
+                val outline = shape.createOutline(Size(width, height), node.layoutDirection, density)
                 val path = if (outline is Outline.Generic) outline.path else Path().apply { addOutline(outline) }
                 val commands = JSONArray()
                 val iterator = PathIterator(path)
@@ -239,10 +238,10 @@ class LayoutStyles internal constructor() {
                 return result.put("commands", commands).put("evenOdd", path.fillType == PathFillType.EvenOdd).put("kind", "path")
             } catch (_: Exception) { return result }
         }
-        val floatSize = pack(width, height)
-        val rtl = !simple.startsWith("Absolute") && call(node, "getLayoutDirection").toString() == "Rtl"
-        val corners = cornerNames.map { call(shape, "get" + it.replaceFirstChar { c -> c.uppercaseChar() }) }
-        val radii = corners.map { number(call(it, "toPx", floatSize, density)) }.toMutableList()
+        val floatSize = Size(width, height)
+        val rtl = !simple.startsWith("Absolute") && node.layoutDirection == LayoutDirection.Rtl
+        val corners = corners(shape as CornerBasedShape)
+        val radii = corners.map { it.toPx(floatSize, density).toDouble() }.toMutableList()
         // Compose scales each start/end pair against the shortest side.
         for (top in 0..1) {
             val sum = radii[top] + radii[top + 2]
@@ -260,6 +259,8 @@ class LayoutStyles internal constructor() {
         return result.put("corners", configuration)
             .put("kind", if (simple.contains("Cut")) "cut" else "rounded").put("radiiPx", pixels)
     }
+
+    private fun corners(shape: CornerBasedShape) = listOf(shape.topStart, shape.topEnd, shape.bottomStart, shape.bottomEnd)
 
     private fun cornerConfiguration(corner: Any): JSONObject? {
         val unit = when (corner.javaClass.name) {
