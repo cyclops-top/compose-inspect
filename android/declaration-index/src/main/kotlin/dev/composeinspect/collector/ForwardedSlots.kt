@@ -1,5 +1,6 @@
 package dev.composeinspect.collector
 
+import dev.composeinspect.protocol.index.PackagedIndexV2.Declaration
 import org.jf.dexlib2.AccessFlags
 import org.jf.dexlib2.ReferenceType
 import org.jf.dexlib2.dexbacked.DexBackedDexFile
@@ -12,14 +13,14 @@ import org.jf.dexlib2.iface.reference.MethodReference
 /** Prove forwarding from compiled Kotlin declarations, including branches absent in a capture. */
 internal class ForwardedSlots {
     private val dependencies = mutableMapOf<String, Set<String>>()
-    private val declarations = mutableMapOf<ComposableReturns.Declaration, MutableList<String>>()
-    private val ambiguous = mutableSetOf<ComposableReturns.Declaration>()
+    private val declarations = mutableMapOf<Declaration, MutableList<String>>()
+    private val ambiguous = mutableSetOf<Declaration>()
 
-    fun veto(key: ComposableReturns.Declaration) { ambiguous.add(key) }
+    fun veto(key: Declaration) { ambiguous.add(key) }
 
     fun inspect(method: Method, source: String, targets: InvokeTargets) {
         if (AccessFlags.SYNTHETIC.isSet(method.accessFlags) || "\$lambda\$" in method.name) return
-        val key = ComposableReturns.Declaration(source, method.name.substringBefore('-').substringBefore('$'))
+        val key = Declaration(source, method.name.substringBefore('-').substringBefore('$'))
         // A caller targets a specific overload. Keep its proof even when the source
         // name is ambiguous so cross-DEX resolution is independent of scan order.
         val calls = forwardingCalls(method, targets)
@@ -32,7 +33,7 @@ internal class ForwardedSlots {
         }
     }
 
-    fun resolve(): Set<ComposableReturns.Declaration> {
+    fun resolve(): Set<Declaration> {
         val proven = mutableSetOf<String>()
         do {
             val before = proven.size

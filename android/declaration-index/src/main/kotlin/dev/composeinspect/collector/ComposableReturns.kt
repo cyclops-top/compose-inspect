@@ -1,12 +1,13 @@
 package dev.composeinspect.collector
 
+import dev.composeinspect.protocol.index.PackagedIndexV2
+import dev.composeinspect.protocol.index.PackagedIndexV2.Declaration
 import org.jf.dexlib2.dexbacked.DexBackedDexFile
 import java.io.DataInputStream
 import java.io.DataOutputStream
 import java.io.OutputStream
 import java.io.InputStream
 import java.util.zip.CRC32
-import java.util.zip.CheckedInputStream
 import java.util.zip.CheckedOutputStream
 import java.util.zip.ZipFile
 import kotlin.math.abs
@@ -16,7 +17,7 @@ import kotlin.math.abs
  */
 class ComposableReturns private constructor(internal val returning: Set<Declaration>,
                                            internal val forwarding: Set<Declaration> = emptySet()) {
-    internal data class Declaration(val source: String, val name: String)
+    internal constructor(index: PackagedIndexV2) : this(index.returning, index.forwarding)
 
     internal fun returnsValue(name: String?, sourceInfo: String?): Boolean {
         if (name.isNullOrEmpty() || sourceInfo == null) return false
@@ -51,26 +52,13 @@ class ComposableReturns private constructor(internal val returning: Set<Declarat
         private val dexEntry = Regex("""classes(?:[0-9]+)?\.dex""")
 
         // Bump the asset name and header when either declaration proof changes.
-        internal const val completeAssetName = "composeinspect/declarations-v2"
-        internal const val completeHeader = "CompScope-declarations-v2"
+        internal const val completeAssetName = PackagedIndexV2.ASSET
+        internal const val completeHeader = PackagedIndexV2.HEADER
         internal const val assetName = "composeinspect/return-index-v1"
         internal const val assetHeader = "CompScope-returns-v1"
 
-        internal fun readIndex(source: InputStream, key: String): ComposableReturns? {
-            val checksum = CRC32()
-            val input = DataInputStream(CheckedInputStream(source.buffered(), checksum))
-            if (input.readUTF() != key) return null
-            fun readEntries(): Set<Declaration> {
-                val count = input.readInt()
-                require(count in 0..200_000)
-                return buildSet { repeat(count) { add(Declaration(input.readUTF(), input.readUTF())) } }
-            }
-            val entries = readEntries()
-            val forwarding = if (key == assetHeader) emptySet() else readEntries()
-            val calculated = checksum.value
-            require(input.readLong() == calculated && input.read() == -1)
-            return ComposableReturns(entries, forwarding)
-        }
+        internal fun readIndex(source: InputStream, key: String): ComposableReturns? =
+            PackagedIndexV2.read(source, key, hasForwarding = key != assetHeader)?.let(::ComposableReturns)
 
         fun fromApks(paths: List<String>): ComposableReturns = fromApks(paths, null)
 

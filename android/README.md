@@ -25,7 +25,7 @@ SDK 通过 AndroidX Startup 初始化，在 Activity 首次组合前启用 `isDe
 - SDK 默认使用快速采集，并声明 `geometry-only-v1`。支持 `component-details-v1` 时，客户端可通过 `geometryOnly: false` 请求详情，额外读取组件专属参数、布局样式、交互语义和 Lazy 列表视口。快速采集保留树结构、调用位置和工具链测得的边界，跳过参数、交互语义和样式读取。依赖参数判定的内容包装节点可能保留。可与源码过滤及窗口截图组合使用。
 - 声明 `source-only-v1` 的 SDK 支持每次抓取传入 `onlySourceNodes`，在读取参数之前跳过无源码文件名的节点。可选的 `sourceKeys` 限定工程中唯一的文件名与包哈希组合。保留子组件顺序。
 - 采集器检查已安装 APK 的 Compose 方法。无布局调用若仅执行状态读取、缓存并直接调用或逐层传递同一个无参内容插槽，会提升其子节点。所有分支都参与判定；含自有 UI、插槽来源不明确或同名声明有歧义时保留该层。
-- Startup 在首帧前开启 Compose 检查并跟踪 Activity。后台 LocalSocket 等待桌面连接。首次抓取按需初始化签名索引，同一进程复用。
+- Startup 在首帧前开启 Compose 检查并跟踪 Activity。SDK 在独立后台线程读取随包完整索引，后台 LocalSocket 同时等待桌面连接。首次抓取等待同一份加载结果，进程内后续抓取复用。
 - 签名索引用于提升返回非 Unit 的调用，计数见 `stats.filteredValueCalls`。响应的 `timings.returnIndexWaitMs` 是本次请求等待索引的时间，不计入 UI 线程采集耗时。
 - 原始 Composition 表分别输出，**尚未跨表拼接 Lazy 子组合，也未与 Android View 树合并**。
 - `complete` 只表示这次发现的表没有读取错误，不表示任意应用的所有窗口、所有参数和所有代码路径都完整。
@@ -58,17 +58,17 @@ plugins { id("top.cyclops.compose-inspector") }
 
 ## 编译期签名索引插件
 
-当前工作区的插件读取该变体即将打包的 DEX，按与采集器相同的规则生成返回值声明和插槽转发声明，写入 `assets/composeinspect/declarations-v2`。首次抓取时，桌面下发的采集器在 socket 工作线程读取并校验两组声明，后续请求复用内存索引。旧采集器仍可读取随包的 `return-index-v1`。插件与 SDK 可从 Maven 仓库接入：
+2.0.2 插件读取该变体即将打包的 DEX，按与采集器相同的规则生成返回值声明和插槽转发声明，写入 `assets/composeinspect/declarations-v2`。接入 2.0.2 SDK 后，App Startup 在后台读取并校验两组声明。桌面下发的采集器在 socket 工作线程取得结果，若加载仍在进行则等待。旧 SDK 在首次抓取时按需读取。旧采集器仍可读取随包的 `return-index-v1`。插件与 SDK 可从 Maven 仓库接入：
 
 ```kotlin
 // 应用模块 build.gradle.kts
 plugins {
     id("com.android.application")
-    id("top.cyclops.compose-inspector") version "2.0.1"
+    id("top.cyclops.compose-inspector") version "2.0.2"
 }
 ```
 
-2.0.1 插件按 build type 自动添加同版本 SDK。默认开启 `debug`，关闭 `release` 和其他自定义类型。已发布的 `0.1.4` 插件仍需显式添加下文所列 SDK 依赖。
+2.0.2 插件按 build type 自动添加同版本 SDK。默认开启 `debug`，关闭 `release` 和其他自定义类型。已发布的 `0.1.4` 插件仍需显式添加下文所列 SDK 依赖。
 
 在业务工程的 `settings.gradle.kts` 中，将 `maven("https://repo.tick-tick.cn/releases")` 加入 `pluginManagement.repositories` 和 `dependencyResolutionManagement.repositories`，保留原有 Google 和 Maven Central 仓库。本地联调时，在这两处使用 `mavenLocal()`，并在本仓库的 `android/` 执行 `./gradlew :signature-plugin:publishToMavenLocal publishToMavenLocal` 发布本地插件标记、插件实现及 SDK。仓库内的 sample 通过 included build 直接应用插件。
 
@@ -134,7 +134,7 @@ python3 tools/validate.py --serial DEVICE_SERIAL --versions 1.12.1
 ## Maven 发布
 
 SDK 和 Gradle 插件的发布目标为 `https://repo.tick-tick.cn`。正式版发布到 `releases`。日常 SNAPSHOT 联调使用上文的 `publishToMavenLocal` 命令。
-版本由 `gradle.properties` 的 `sdkVersion` 统一控制，当前正式版本为 `2.0.1`。
+版本由 `gradle.properties` 的 `sdkVersion` 统一控制，当前正式版本为 `2.0.2`。
 
 使用已发布的 0.1.4 时，在业务应用的调试依赖中添加：
 

@@ -4,6 +4,7 @@ import android.app.Application
 import android.util.Base64
 import dalvik.system.DexClassLoader
 import dev.composeinspect.protocol.CollectorEntry
+import dev.composeinspect.protocol.index.PackagedIndexV2
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -15,7 +16,7 @@ import java.security.Signature
 import java.security.spec.X509EncodedKeySpec
 
 /** Confined to the authenticated LocalSocket worker. One live implementation per process. */
-internal class CollectorStore(private val app: Application) {
+internal class CollectorStore(private val app: Application, private val index: PackagedIndexV2.Provider?) {
     private val cached get() = File(app.codeCacheDir, "compscope-collector.jar")
     private var active: CollectorEntry? = null
     private var activeDigest: String? = null
@@ -109,7 +110,11 @@ internal class CollectorStore(private val app: Application) {
         val loader = DexClassLoader(cached.path, app.codeCacheDir.path, null, app.classLoader)
         val type = loader.loadClass("dev.composeinspect.payload.DesktopCollector")
         check(type.classLoader === loader)
-        active = type.getConstructor(Application::class.java).newInstance(app) as CollectorEntry
+        val withIndex = try {
+            type.getConstructor(Application::class.java, PackagedIndexV2.Provider::class.java)
+        } catch (_: NoSuchMethodException) { null }
+        active = (if (withIndex != null) withIndex.newInstance(app, index)
+                  else type.getConstructor(Application::class.java).newInstance(app)) as CollectorEntry
         activeDigest = digest
         activeVersion = version
     }

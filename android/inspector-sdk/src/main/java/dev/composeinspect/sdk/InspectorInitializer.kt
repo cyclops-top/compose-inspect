@@ -30,7 +30,7 @@ class InspectorInitializer : androidx.startup.Initializer<Boolean> {
         if (android.os.Build.VERSION.SDK_INT >= 28 && Application.getProcessName() != app.packageName) return false
         try {
             androidx.compose.ui.platform.isDebugInspectorInfoEnabled = true
-            val collector = CollectorStore(app)
+            val collector = CollectorStore(app, StartupDeclarations.forApp(app))
             val activities = Collections.newSetFromMap(WeakHashMap<Activity, Boolean>())
             app.registerActivityLifecycleCallbacks(object : Application.ActivityLifecycleCallbacks {
                 override fun onActivityCreated(activity: Activity, state: Bundle?) { activities.add(activity) }

@@ -12,7 +12,8 @@ version = providers.gradleProperty("sdkVersion").getOrElse(sdkProperties.getProp
 apply(from = file("../gradle/reposilite.gradle.kts"))
 java { sourceCompatibility = JavaVersion.VERSION_17; targetCompatibility = JavaVersion.VERSION_17 }
 
-kotlin.sourceSets["main"].kotlin.srcDir("../declaration-index/src/main/kotlin")
+kotlin.sourceSets["main"].kotlin.srcDirs("../declaration-index/src/main/kotlin",
+    "../protocol/src/main/kotlin/dev/composeinspect/protocol/index")
 
 kotlin { compilerOptions { jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17) } }
 

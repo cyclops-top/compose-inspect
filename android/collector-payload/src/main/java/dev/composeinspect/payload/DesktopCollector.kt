@@ -8,11 +8,15 @@ import dev.composeinspect.collector.ComposableReturns
 import dev.composeinspect.collector.fromInstalledApks
 import dev.composeinspect.collector.ComposeCollector
 import dev.composeinspect.protocol.CollectorEntry
+import dev.composeinspect.protocol.index.PackagedIndexV2
 import org.json.JSONObject
 import java.util.concurrent.FutureTask
 import java.util.concurrent.TimeUnit
 
-class DesktopCollector(private val app: Application) : CollectorEntry {
+class DesktopCollector @JvmOverloads constructor(
+    private val app: Application,
+    private val preloadedIndex: PackagedIndexV2.Provider? = null
+) : CollectorEntry {
     override fun capabilities() = listOf("composition-tables", "call-source-locations", "gzip-json-v1",
         "skip-overlays-v1", "source-only-v1", "geometry-only-v1", "component-details-v1", "snapshot-protobuf-v1") +
         if (android.os.Build.VERSION.SDK_INT >= 34) listOf("window-images-v1") else emptyList()
@@ -20,7 +24,7 @@ class DesktopCollector(private val app: Application) : CollectorEntry {
     private val index by lazy {
         val info = app.applicationInfo
         try {
-            ComposableReturns.fromInstalledApks(app, listOf(info.sourceDir) + info.splitSourceDirs.orEmpty())
+            ComposableReturns.fromInstalledApks(app, listOf(info.sourceDir) + info.splitSourceDirs.orEmpty(), preloadedIndex)
         } catch (e: Exception) {
             android.util.Log.w("ComposeInspect", "Cannot resolve composable return signatures", e)
             ComposableReturns.empty

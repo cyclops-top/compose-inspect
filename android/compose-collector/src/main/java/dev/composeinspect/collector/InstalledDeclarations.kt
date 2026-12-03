@@ -3,14 +3,20 @@ package dev.composeinspect.collector
 import android.content.Context
 import android.util.AtomicFile
 import android.util.Log
+import dev.composeinspect.protocol.index.PackagedIndexV2
 import java.io.File
 import java.io.FileNotFoundException
 
 /** Restore only an index for this exact installation and indexing algorithm. */
-fun ComposableReturns.Companion.fromInstalledApks(context: Context, paths: List<String>): ComposableReturns {
+@JvmOverloads
+fun ComposableReturns.Companion.fromInstalledApks(
+    context: Context, paths: List<String>, preloaded: PackagedIndexV2.Provider? = null
+): ComposableReturns {
     if (paths.size == 1) {
         try {
-            context.assets.open(completeAssetName).use { readIndex(it, completeHeader) }?.let { return it }
+            val packaged = if (preloaded != null) preloaded.await()
+                           else context.assets.open(completeAssetName).use { PackagedIndexV2.read(it) }
+            if (packaged != null) return ComposableReturns(packaged)
         } catch (_: FileNotFoundException) {
             // Older plugins package only the return declarations.
         } catch (e: Exception) {
