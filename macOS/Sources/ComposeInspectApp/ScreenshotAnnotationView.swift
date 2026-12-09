@@ -1,7 +1,44 @@
 import AppKit
 import ComposeInspectCore
 import SwiftUI
-import UniformTypeIdentifiers
+
+
+struct AnnotationControl {
+    let bounds: CGRect
+    let label: String
+    let layer: Int
+    let depth: Int
+
+    static func parse(_ data: Data, screen: CGRect) throws -> [Self] {
+        guard let windows = try JSONSerialization.jsonObject(with: data) as? [[String: Any]] else { return [] }
+        var controls: [Self] = []
+        func visit(_ nodes: [[String: Any]], layer: Int, depth: Int) {
+            for node in nodes where node["hidden"] as? Bool != true {
+                if let bounds = node["bounds"] as? String {
+                    let coordinates = bounds.split { !"0123456789-".contains($0) }.compactMap { Int($0) }
+                    if coordinates.count == 4, coordinates[2] > coordinates[0], coordinates[3] > coordinates[1] {
+                        let rect = CGRect(x: coordinates[0], y: coordinates[1], width: coordinates[2]-coordinates[0],
+                                          height: coordinates[3]-coordinates[1]).intersection(screen)
+                        if !rect.isEmpty {
+                            let label = ["text", "content-desc", "resource-id", "class"].compactMap { node[$0] as? String }
+                                .filter { !$0.isEmpty }.joined(separator: " · ")
+                            controls.append(Self(bounds: rect, label: label, layer: layer, depth: depth))
+                        }
+                    }
+                }
+                if let children = node["children"] as? [[String: Any]] { visit(children, layer: layer, depth: depth + 1) }
+            }
+        }
+        for window in windows {
+            visit(window["content"] as? [[String: Any]] ?? [], layer: window["layer"] as? Int ?? 0, depth: 0)
+        }
+        return controls.sorted {
+            if $0.layer != $1.layer { return $0.layer > $1.layer }
+            if $0.depth != $1.depth { return $0.depth > $1.depth }
+            return $0.bounds.width * $0.bounds.height < $1.bounds.width * $1.bounds.height
+        }
+    }
+}
 
 @MainActor @Observable
 final class ScreenshotAnnotation {
@@ -9,6 +46,9 @@ final class ScreenshotAnnotation {
     var serial: String?
     var image: CGImage?
     var region: CGRect?
+    var controls: [AnnotationControl] = []
+    var controlLabel = ""
+    var layoutStatus = ""
     var note = ""
     var busy = false
     var error: String?
@@ -38,22 +78,28 @@ final class ScreenshotAnnotation {
             image = frame
             region = nil
             note = ""
+            controls = []
+            controlLabel = ""
+            layoutStatus = "正在读取控件布局…"
+            let environment = client.tools.environment
+            let paths = (environment["PATH"] ?? "").components(separatedBy: ":") + ["/usr/local/bin", "/opt/homebrew/bin"]
+            guard let cli = paths.map({ URL(fileURLWithPath: $0).appendingPathComponent("android") })
+                .first(where: { FileManager.default.isExecutableFile(atPath: $0.path) }) else {
+                layoutStatus = "未找到 Android CLI，可手动框选。"
+                return
+            }
+            do {
+                let result = try await CommandRunner.run(cli, arguments: ["layout", "--device", serial, "--full", "--no-idle"],
+                                                         environment: environment, timeout: 10)
+                if result.exitCode == 0 {
+                    controls = try AnnotationControl.parse(result.stdout, screen: CGRect(x: 0, y: 0, width: frame.width, height: frame.height))
+                }
+            } catch { controls = [] }
+            layoutStatus = controls.isEmpty ? "无可用布局，可手动框选。" : "点击控件选取，或拖动自由框选。"
         } catch { self.error = error.localizedDescription }
     }
 
-    func export() {
-        let panel = NSOpenPanel()
-        panel.canChooseDirectories = true
-        panel.canChooseFiles = false
-        panel.prompt = "导出到此处"
-        guard panel.runModal() == .OK, let parent = panel.url else { return }
-        do {
-            let url = try writeExport(to: parent)
-            NSWorkspace.shared.activateFileViewerSelecting([url])
-        } catch { self.error = error.localizedDescription }
-    }
-
-    func writeExport(to parent: URL) throws -> URL {
+    func copy(to pasteboard: NSPasteboard) throws {
         guard let image, let region, let crop = image.cropping(to: region) else {
             throw CommandFailure.failed("请先框选截图区域。")
         }
@@ -70,16 +116,18 @@ final class ScreenshotAnnotation {
         context.stroke(box, width: line)
         guard let marked = context.makeImage() else { throw CommandFailure.failed("无法生成标注图。") }
         let description = "截图尺寸：\(image.width) × \(image.height) px\n选区（左上角为原点）：x=\(Int(region.minX)), y=\(Int(region.minY)), w=\(crop.width), h=\(crop.height)\n\n\(note)"
-        var files = ["问题描述.txt": FileWrapper(regularFileWithContents: Data(description.utf8))]
-        for (name, frame) in [("标注全图.png", marked), ("选区原图.png", crop)] {
-            guard let png = NSBitmapImageRep(cgImage: frame).representation(using: .png, properties: [:]) else {
-                throw CommandFailure.failed("无法编码 PNG。")
-            }
-            files[name] = FileWrapper(regularFileWithContents: png)
+        var items: [NSPasteboardItem] = []
+        for frame in [marked, crop] {
+            let item = NSPasteboardItem()
+            guard let png = NSBitmapImageRep(cgImage: frame).representation(using: .png, properties: [:]),
+                  item.setData(png, forType: .png) else { throw CommandFailure.failed("无法复制图片。") }
+            items.append(item)
         }
-        let url = parent.appendingPathComponent("截图标注-" + UUID().uuidString)
-        try FileWrapper(directoryWithFileWrappers: files).write(to: url, options: .atomic, originalContentsURL: nil)
-        return url
+        let text = NSPasteboardItem()
+        text.setString([description, controlLabel].filter { !$0.isEmpty }.joined(separator: "\n"), forType: .string)
+        items.append(text)
+        pasteboard.clearContents()
+        guard pasteboard.writeObjects(items) else { throw CommandFailure.failed("无法写入剪贴板。") }
     }
 }
 
@@ -87,6 +135,7 @@ struct ScreenshotAnnotationView: View {
     @Bindable var annotation: ScreenshotAnnotation
     @Environment(ToolchainSettings.self) private var tools
     @GestureState private var drag: CGRect?
+    @State private var copied = false
     @State private var confirmCapture = false
 
     var body: some View {
@@ -123,8 +172,10 @@ struct ScreenshotAnnotationView: View {
                     if let box = annotation.region {
                         Text("\(Int(box.width)) × \(Int(box.height)) px").monospacedDigit()
                     } else {
-                        Text("在截图上拖动以选中区域。").foregroundStyle(.secondary)
+                        Text("尚未选择区域").foregroundStyle(.secondary)
                     }
+                    Text(annotation.layoutStatus).foregroundStyle(.secondary)
+                    if !annotation.controlLabel.isEmpty { Text(annotation.controlLabel).lineLimit(3).help(annotation.controlLabel) }
                     Divider()
                     Text("问题描述").font(.headline)
                     TextEditor(text: $annotation.note)
@@ -135,13 +186,18 @@ struct ScreenshotAnnotationView: View {
                         .clipShape(RoundedRectangle(cornerRadius: 6))
                         .overlay { RoundedRectangle(cornerRadius: 6).strokeBorder(.secondary.opacity(0.35)) }
                         .disabled(annotation.image == nil)
-                    Button("导出图文…") { annotation.export() }
+                    Button(copied ? "已复制图文" : "复制图文") {
+                        do { try annotation.copy(to: .general); copied = true }
+                        catch { annotation.error = error.localizedDescription }
+                    }
                         .buttonStyle(.borderedProminent)
                         .disabled(annotation.region == nil || annotation.busy)
                     Spacer()
                 }.frame(width: 230, alignment: .leading)
             }
         }.padding()
+        .onChange(of: annotation.note) { copied = false }
+        .onChange(of: annotation.region) { copied = false }
         .task { await tools.loadEnvironmentIfNeeded(); await annotation.refresh(tools) }
         .confirmationDialog("重新截图会替换当前标注", isPresented: $confirmCapture) {
             Button("重新截图") { Task { await annotation.capture(tools) } }
@@ -165,11 +221,18 @@ struct ScreenshotAnnotationView: View {
                     }
                 }
                 .contentShape(Rectangle())
-                .gesture(DragGesture(minimumDistance: 2)
+                .gesture(DragGesture(minimumDistance: 0)
                     .updating($drag) { value, state, _ in state = box(value, size) }
                     .onEnded { value in
                         let rect = box(value, size)
-                        if rect.width >= 2 && rect.height >= 2 {
+                        if hypot(value.translation.width, value.translation.height) < 4 {
+                            let point = CGPoint(x: value.location.x / scale, y: value.location.y / scale)
+                            if let hit = annotation.controls.first(where: { $0.bounds.contains(point) }) {
+                                annotation.region = hit.bounds
+                                annotation.controlLabel = hit.label
+                            }
+                        } else if rect.width >= 2 && rect.height >= 2 {
+                            annotation.controlLabel = ""
                             annotation.region = rect.applying(CGAffineTransform(scaleX: 1/scale, y: 1/scale)).integral
                                 .intersection(CGRect(x: 0, y: 0, width: image.width, height: image.height))
                         }
