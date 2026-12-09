@@ -14,15 +14,16 @@
   <DropDownButton x:Name="DeviceMenu" Content="选择设备"><DropDownButton.Flyout><Flyout><StackPanel Spacing="6"><ComboBox x:Name="Devices" Header="设备" MinWidth="200" SelectionChanged="DeviceChanged"/><Button Content="刷新设备" Click="Refresh"/></StackPanel></Flyout></DropDownButton.Flyout></DropDownButton>
   <DropDownButton Grid.Column="1" x:Name="AppMenu" Content="自动获取前台应用"><DropDownButton.Flyout><Flyout><StackPanel Spacing="8"><CheckBox x:Name="Foreground" Content="截图前自动获取前台应用" IsChecked="True" Click="TargetMode"/><ComboBox x:Name="Packages" Header="应用包名" Width="250" IsEditable="True" IsEnabled="False"/></StackPanel></Flyout></DropDownButton.Flyout></DropDownButton>
   <StackPanel Grid.Column="3" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
-   <Button Style="{StaticResource Tool}" AutomationProperties.Name="设置" ToolTipService.ToolTip="设置"><FontIcon Glyph="&#xE713;" FontSize="16"/><Button.Flyout><Flyout><StackPanel Width="280" Spacing="6"><TextBox x:Name="AdbPath" Header="ADB 路径"/><Button Content="应用并刷新设备" Click="Refresh"/><CheckBox x:Name="Details" Content="采集组件详情"/><CheckBox x:Name="SourceOnly" Content="仅采集有源码的组件"/><Button Content="关联 Android 工程" Click="ChooseProject"/></StackPanel></Flyout></Button.Flyout></Button>
+   <Button Style="{StaticResource Tool}" AutomationProperties.Name="设置" ToolTipService.ToolTip="设置"><FontIcon Glyph="&#xE713;" FontSize="16"/><Button.Flyout><Flyout><StackPanel Width="280" Spacing="6"><TextBox x:Name="AdbPath" Header="ADB 路径"/><Button Content="应用并刷新设备" Click="Refresh"/><Button Content="关联 Android 工程" Click="ChooseProject"/></StackPanel></Flyout></Button.Flyout></Button>
+   <Button x:Name="GrabButton" CornerRadius="15" Width="44" Height="30" Padding="0" Style="{ThemeResource AccentButtonStyle}" Click="CaptureOrStop" AutomationProperties.Name="获取界面" ToolTipService.ToolTip="获取界面"><FontIcon x:Name="CaptureIcon" Glyph="&#xE722;" FontSize="17"/></Button>
    <Button x:Name="CaptureInfo" Visibility="Collapsed" Style="{StaticResource Tool}" AutomationProperties.Name="采集信息" ToolTipService.ToolTip="采集信息"><FontIcon Glyph="&#xE945;" Foreground="SeaGreen" FontSize="17"/><Button.Flyout><Flyout><TextBlock x:Name="CaptureSummary" TextWrapping="Wrap"/></Flyout></Button.Flyout></Button>
-   <Button x:Name="GrabButton" Width="50" Height="30" Padding="0" Style="{ThemeResource AccentButtonStyle}" Click="CaptureOrStop" AutomationProperties.Name="获取界面" ToolTipService.ToolTip="获取界面"><FontIcon x:Name="CaptureIcon" Glyph="&#xE722;" FontSize="17"/></Button>
+   <Button x:Name="OptionsButton" Content="抓取选项" Click="EditOptions"/>
   </StackPanel>
  </Grid>
  <Grid Grid.Row="2" x:Name="Inspector" ColumnSpacing="5"><Grid.ColumnDefinitions><ColumnDefinition x:Name="TreeColumn" Width="240" MinWidth="150"/><ColumnDefinition Width="4*" MinWidth="150"/><ColumnDefinition x:Name="InfoColumn" Width="300" MinWidth="180"/></Grid.ColumnDefinitions>
   <Border Style="{StaticResource Panel}" Padding="8,4"><Grid RowSpacing="4"><Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition/></Grid.RowDefinitions>
    <StackPanel Spacing="4"><Grid><TextBlock Text="组件树" VerticalAlignment="Center" FontWeight="SemiBold"/><ComboBox x:Name="WindowsMenu" HorizontalAlignment="Right" MinHeight="26" Padding="6,1,24,1" PlaceholderText="窗口" SelectionChanged="FiltersChanged"/></Grid><TextBox x:Name="Search" PlaceholderText="搜索组件" TextChanged="FilterText"/>
-   <CheckBox x:Name="Simplify" Content="精简包装组件" Click="SimplifyChanged"/></StackPanel>
+   <CheckBox x:Name="Simplify" Content="精简包装组件" Click="SimplifyChanged"/><CheckBox x:Name="Clickable" Content="仅可点击" IsEnabled="False" Click="SimplifyChanged"/></StackPanel>
    <TreeView x:Name="Tree" Grid.Row="1" SelectionMode="Single" ItemInvoked="TreeInvoked"/>
   </Grid></Border>
   <Border Grid.Column="1" Style="{StaticResource Panel}"><Grid><Grid.RowDefinitions><RowDefinition Height="38"/><RowDefinition/></Grid.RowDefinitions>

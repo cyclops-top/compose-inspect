@@ -34,8 +34,8 @@ class LayoutStyles internal constructor() {
 
         @JvmStatic fun capture(view: View): JSONObject? = capture(view, null)
 
-        internal fun capture(view: View, included: Set<Any>?): JSONObject? =
-            if (view.javaClass.name.endsWith("AndroidComposeView")) LayoutStyles().captureView(view, included) else null
+        internal fun capture(view: View, included: Set<Any>?, selectedOnly: Boolean = false): JSONObject? =
+            if (view.javaClass.name.endsWith("AndroidComposeView")) LayoutStyles().captureView(view, included, selectedOnly) else null
 
         @JvmStatic fun shape(shape: Any, coords: Any, node: Any): JSONObject =
             LayoutStyles().readShape(shape, coords, node)
@@ -58,7 +58,7 @@ class LayoutStyles internal constructor() {
         return JSONObject().put("type", name).put("fields", values)
     }
 
-    private fun captureView(view: View, included: Set<Any>?): JSONObject {
+    private fun captureView(view: View, included: Set<Any>?, selectedOnly: Boolean): JSONObject {
         val result = JSONObject()
         try {
             result.put("version", 1).put("density", view.resources.displayMetrics.density.toDouble())
@@ -66,8 +66,19 @@ class LayoutStyles internal constructor() {
             val window = IntArray(2).also(view::getLocationInWindow)
             val records = JSONArray()
             val errors = JSONArray()
+            // The desktop uses record order for 3D depth. Walk retained branches in
+            // layout-tree order even when pruning, measuring only the selected layouts.
+            val retained = if (selectedOnly) {
+                val paths = Collections.newSetFromMap(IdentityHashMap<Any, Boolean>())
+                for (target in requireNotNull(included)) {
+                    var layout = target as? LayoutInfo
+                    while (layout != null && paths.add(layout)) layout = layout.parentInfo
+                }
+                paths
+            } else null
+            val visited = Collections.newSetFromMap(IdentityHashMap<Any, Boolean>())
             visit(call(view, "getRoot"), screen[0] - window[0], screen[1] - window[1],
-                records, errors, Collections.newSetFromMap(IdentityHashMap()), included)
+                records, errors, visited, included, retained)
             result.put("records", records).put("diagnostics", errors)
         } catch (failure: Throwable) {
             result.put("error", failure.toString())
@@ -75,8 +86,8 @@ class LayoutStyles internal constructor() {
         return result
     }
 
-    private fun visit(node: Any?, dx: Int, dy: Int, records: JSONArray, errors: JSONArray, visited: MutableSet<Any>, included: Set<Any>?) {
-        if (node == null || !visited.add(node)) return
+    private fun visit(node: Any?, dx: Int, dy: Int, records: JSONArray, errors: JSONArray, visited: MutableSet<Any>, included: Set<Any>?, retained: Set<Any>?) {
+        if (node == null || (retained != null && node !in retained) || !visited.add(node)) return
         if (included == null || node in included) try {
             val layout = node as LayoutInfo
             val coordinates = layout.coordinates
@@ -96,7 +107,7 @@ class LayoutStyles internal constructor() {
         }
         val children = call(node, "getChildren")
         val list = children as? Iterable<*> ?: call(children, "asMutableList") as? Iterable<*>
-        list?.forEach { visit(it, dx, dy, records, errors, visited, included) }
+        list?.forEach { visit(it, dx, dy, records, errors, visited, included, retained) }
     }
 
     private fun layer(modifier: Any, coords: LayoutCoordinates, node: LayoutInfo, dx: Int, dy: Int): JSONObject? {

@@ -509,27 +509,32 @@ final class CurrentSessionTests: XCTestCase {
         XCTAssertEqual(board.string(forType: .string), copied, "No selection must not erase the clipboard")
     }
 
-    @MainActor func testDuplicateHitBoundsKeepSiblingsAndOtherWindows() async throws {
+    @MainActor func testDuplicateHitBoundsKeepOutermostAncestorAndIndependentHits() async throws {
         _ = NSApplication.shared
         let rect = CGRect(x: 0, y: 0, width: 20, height: 20)
         func node(_ id: String, _ children: [InspectorNode] = []) -> InspectorNode {
             InspectorNode(id: id, rawID: 1, name: id, bounds: rect, children: children)
         }
-        let roots = [node("wrapper", [node("first"), node("second")]), node("otherWindow")]
-        let snapshot = InspectorSnapshot(packageName: "test", deviceName: "test", pixelSize: rect.size, roots: roots)
+        let outerBounds = CGRect(x: 0, y: 0, width: 30, height: 30)
+        let window = InspectorNode(id: "window", rawID: 0, name: "Window", bounds: outerBounds,
+                                   children: [node("wrapper", [node("middle", [node("inner")])]), node("sibling")])
+        let snapshot = InspectorSnapshot(packageName: "test", deviceName: "test", pixelSize: outerBounds.size,
+                                         roots: [window, node("otherWindow")])
         let store = WorkspaceStore()
         try await store.applyCapture(CapturedSnapshot(snapshot: snapshot, imageData: captured().imageData))
-        let mapper = CoordinateMapper(imageSize: rect.size, canvasSize: rect.size)
+        let mapper = CoordinateMapper(imageSize: outerBounds.size, canvasSize: outerBounds.size)
         let point = CGPoint(x: 10, y: 10)
         store.skipsDuplicateHitBounds = true
         store.selectImage(at: point, mapper: mapper)
-        XCTAssertEqual(store.hitCandidates, ["first", "second", "otherWindow"])
+        XCTAssertEqual(store.hitCandidates, ["wrapper", "sibling", "otherWindow", "window"])
+        XCTAssertEqual(store.selectedNodeID, "wrapper")
         store.selectImage(at: point, mapper: mapper)
-        XCTAssertEqual(store.selectedNodeID, "second")
+        XCTAssertEqual(store.selectedNodeID, "sibling")
         store.skipsDuplicateHitBounds = false
         XCTAssertTrue(store.hitCandidates.isEmpty)
         store.selectImage(at: point, mapper: mapper)
-        XCTAssertEqual(store.hitCandidates, ["first", "second", "wrapper", "otherWindow"])
+        XCTAssertEqual(store.selectedNodeID, "inner")
+        XCTAssertEqual(store.hitCandidates, ["inner", "middle", "wrapper", "sibling", "otherWindow", "window"])
     }
 
     @MainActor func testOverlapNavigationPreservesCandidatesAndOrdinarySelectionClearsThem() async throws {

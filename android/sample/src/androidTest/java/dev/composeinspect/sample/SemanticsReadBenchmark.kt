@@ -19,7 +19,13 @@ import java.util.concurrent.FutureTask
 
 /** Research-only main-thread comparison on the fixed eager-composition screen. */
 class SemanticsReadBenchmark : Instrumentation() {
-    override fun onCreate(arguments: Bundle?) { super.onCreate(arguments); start() }
+    private var scenario = "performance"
+
+    override fun onCreate(arguments: Bundle?) {
+        super.onCreate(arguments)
+        scenario = arguments?.getString("scenario") ?: "performance"
+        start()
+    }
 
     private fun <T> onMain(read: () -> T): T {
         val task = FutureTask(read)
@@ -40,7 +46,7 @@ class SemanticsReadBenchmark : Instrumentation() {
     override fun onStart() {
         try {
             val intent = Intent().setClassName(targetContext.packageName, MainActivity::class.java.name)
-                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK).putExtra("scenario", "performance")
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK).putExtra("scenario", scenario)
             val activity = startActivitySync(intent)
             waitForIdleSync()
             val expected = (0 until 24).map { "Card $it" }.toSet()

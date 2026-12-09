@@ -25,6 +25,7 @@ class MainActivity : ComponentActivity() {
         setContent {
             when (scenario) {
                 "performance" -> PerformanceProbe()
+                "deep" -> PerformanceProbe(depth = 48)
                 "styles" -> StyleProbe()
                 "interactions" -> InteractionProbe()
                 else -> ProbeScreen(scenario)
@@ -135,14 +136,14 @@ fun PopupContent(label: String) { BasicText(label, Modifier.background(Color.Yel
 
 // Fixed, eager composition makes repeated captures comparable (no lazy prefetch or animation).
 @Composable
-fun PerformanceProbe() {
+fun PerformanceProbe(depth: Int = 6) {
     Column(Modifier.fillMaxSize().background(Color.White).padding(12.dp)) {
-        BasicText("Capture baseline: 24 cards / 6 nested levels")
+        BasicText("Capture baseline: 24 cards / $depth nested levels")
         repeat(12) { row ->
             Row(Modifier.fillMaxWidth().weight(1f)) {
                 repeat(2) { column ->
                     Box(Modifier.weight(1f).fillMaxHeight().padding(2.dp)) {
-                        PerformanceLayer(row * 2 + column, 6)
+                        PerformanceLayer(row * 2 + column, depth)
                     }
                 }
             }
@@ -152,7 +153,7 @@ fun PerformanceProbe() {
 
 @Composable
 fun PerformanceLayer(index: Int, depth: Int) {
-    Box(Modifier.fillMaxSize().background(if (depth % 2 == 0) Color(0xFFE3F2FD) else Color(0xFFF1F8E9)).padding(1.dp)) {
+    Box(Modifier.fillMaxSize().background(if (depth % 2 == 0) Color(0xFFE3F2FD) else Color(0xFFF1F8E9)).padding(if (depth <= 6) 1.dp else 0.dp)) {
         if (depth > 0) PerformanceLayer(index, depth - 1)
         else Column {
             BasicText("Card $index")

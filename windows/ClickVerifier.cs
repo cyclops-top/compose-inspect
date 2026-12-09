@@ -47,7 +47,7 @@ internal static class ClickVerifier
     }
 
     public static async Task Run(DeviceClient client, string serial, string package, int pid, Component original,
-        List<Component> before, bool sourceOnly, string expected, int width, int height, CancellationToken token)
+        List<Component> before, CaptureOptions options, string expected, int width, int height, CancellationToken token)
     {
         string Key(Component node)
         {
@@ -61,7 +61,7 @@ internal static class ClickVerifier
         }
         var key=Key(original);
         if (key.Length == 0 || original.Source.Length == 0 || original.Window!=0 || before.Count(n=>Key(n)==key)!=1) throw Ambiguous();
-        var fresh=await client.Grab(serial,package,true,sourceOnly,token);
+        var fresh=await client.Grab(serial,package,options,token);
         if ((int?)fresh.Document["pid"] != pid) throw Ambiguous();
         var matches=Component.Parse(fresh.Document).Where(n=>Key(n)==key).ToList();
         if (matches.Count != 1) throw Ambiguous();

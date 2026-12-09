@@ -4,7 +4,7 @@ import XCTest
 final class ComponentMeasurementTests: XCTestCase {
     private let selected = CGRect(x: 10, y: 20, width: 40, height: 30)
 
-    func testMeasuresEdgesInScreenshotPixelsAndUsesSharedDensity() throws {
+    func testMeasuresEdgesInScreenshotPixelsAndPrefersSelectedDensity() throws {
         let hovered = CGRect(x: 82, y: 30, width: 20, height: 40)
         let measurement = try XCTUnwrap(ComponentMeasurement(from: selected, to: hovered,
                                                              selectedDensity: 2, hoveredDensity: 2))
@@ -15,8 +15,15 @@ final class ComponentMeasurementTests: XCTestCase {
         for density in fallbackDensities {
             let fallback = try XCTUnwrap(ComponentMeasurement(from: selected, to: hovered,
                                                               selectedDensity: 2, hoveredDensity: density))
-            XCTAssertEqual(fallback.label(for: fallback.lines[0]), "32 px")
+            XCTAssertEqual(fallback.label(for: fallback.lines[0]), "16 dp")
         }
+    }
+
+    func testUnstyledEdgesUseCapturedDisplayDensity() throws {
+        let inner = CGRect(x: 14, y: 24, width: 32, height: 22)
+        let measurement = try XCTUnwrap(ComponentMeasurement(from: selected, to: inner, selectedDensity: nil,
+                                                             hoveredDensity: nil, displayDensity: 2))
+        XCTAssertEqual(measurement.lines.map(measurement.label(for:)), Array(repeating: "2 dp", count: 4))
     }
 
     func testDiagonalSegmentsJoinNearestCornersInBothDirections() throws {

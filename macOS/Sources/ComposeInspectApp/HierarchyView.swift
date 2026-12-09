@@ -91,7 +91,7 @@ struct HierarchyView: View {
             Toggle("精简", isOn: $store.hideInternalNodes)
                 .disabled(store.filterClickable)
                 .help(store.filterClickable ? "仅可点击模式必须开启精简" : "隐藏内部实现及 Android 宿主容器，保留子组件")
-            if !store.geometrySnapshot {
+            if store.capturedDetails.contains(.interactions) {
                 Toggle("仅可点击", isOn: Binding(get: { store.filterClickable }, set: { store.onlyClickableNodes = $0 }))
                     .help("保留窗口根节点及具有点击动作的组件，并自动开启精简")
             }

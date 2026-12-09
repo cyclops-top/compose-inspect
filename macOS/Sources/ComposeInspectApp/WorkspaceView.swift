@@ -7,6 +7,8 @@ struct WorkspaceView: View {
     @Environment(ToolchainSettings.self) private var tools
     @State private var showingCaptureMethod = false
 
+    @State private var showingCaptureFilters = false
+
     var body: some View {
         VStack(spacing: 0) {
             PersistentSplitView(name: "workspace", horizontal: false, flexiblePane: 0, spaced: true, panes: [
@@ -62,16 +64,24 @@ struct WorkspaceView: View {
                     .disabled(store.isCapturing || store.deviceSession.resolvingCaptureTarget)
                 }.font(.system(size: 12))
             }
-            if #available(macOS 26, *) {
-                ToolbarSpacer(.flexible, placement: .primaryAction)
-            } else {
-                ToolbarItem(placement: .automatic) { Spacer() }
-            }
-            ToolbarItem(placement: .primaryAction) {
-                HStack(spacing: 14) {
+            ToolbarItem(placement: .principal) {
+                HStack(spacing: 6) {
+                    Button {
+                        if store.isCapturing { store.stopCapture() }
+                        else { Task { await store.capture(settings: tools) } }
+                    } label: {
+                        Label(store.isCapturing ? "停止抓取" : "抓取界面", systemImage: store.isCapturing ? "stop.fill" : "camera.fill")
+                            .labelStyle(.iconOnly)
+                            .offset(y: store.isCapturing ? 0 : -1)
+                    }.buttonStyle(CaptureButtonStyle(stopping: store.isCapturing))
+                        .accessibilityLabel(store.isCapturing ? "停止获取界面" : "获取界面")
+                        .help(store.isCapturing ? "停止本次获取界面" : (store.issues.isEmpty ? "获取当前界面" : "抓取新界面并清空当前 \(store.issues.count) 条问题"))
+                        .disabled(!canCapture && !store.isCapturing)
                     if let metadata = store.snapshot.captureMetadata {
                         Button { showingCaptureMethod.toggle() } label: {
-                            Label("SDK 采集信息", systemImage: "bolt.fill").labelStyle(.iconOnly).foregroundStyle(.green)
+                            Label("SDK 采集信息", systemImage: "bolt.fill")
+                                .labelStyle(.iconOnly)
+                                .frame(width: 18, height: 18)
                         }
                         .help("查看当前结果的采集方式")
                         .popover(isPresented: $showingCaptureMethod) {
@@ -90,33 +100,37 @@ struct WorkspaceView: View {
                             .frame(width: 380)
                         }
                     }
-                    Button {
-                        if store.isCapturing { store.stopCapture() }
-                        else { Task { await store.capture(settings: tools) } }
-                    } label: {
-                        Image(systemName: store.isCapturing ? "stop.fill" : "camera.fill")
-                            .font(.system(size: 17, weight: .semibold))
-                            .foregroundStyle(.white)
-                            .frame(width: 48, height: 30)
-                            .background(Color.accentColor.gradient, in: RoundedRectangle(cornerRadius: 8))
-                            .contentShape(RoundedRectangle(cornerRadius: 8))
-                            .opacity(canCapture || store.isCapturing ? 1 : 0.4)
-                    }.buttonStyle(.plain)
-                        .accessibilityLabel(store.isCapturing ? "停止获取界面" : "获取界面")
-                        .help(store.isCapturing ? "停止本次获取界面" : (store.issues.isEmpty ? "获取当前界面" : "抓取新界面并清空当前 \(store.issues.count) 条问题"))
-                        .disabled(!canCapture && !store.isCapturing)
+                    Button { showingCaptureFilters = true } label: {
+                        Label("抓取选项", systemImage: "slider.horizontal.3")
+                            .labelStyle(.iconOnly)
+                            .frame(width: 18, height: 18)
+                    }
+                    .help("配置组件详情和节点筛选")
                 }
+                .font(.system(size: 13, weight: .medium))
+                .buttonStyle(.bordered)
+                .buttonBorderShape(.roundedRectangle(radius: 7))
+                .controlSize(.regular)
             }
         }
         .alert("无法完成操作", isPresented: Binding(get: { store.errorMessage != nil }, set: { if !$0 { store.errorMessage = nil } })) {
             Button("好", role: .cancel) { store.errorMessage = nil }
         } message: { Text(store.errorMessage ?? "") }
+        .alert("采集器已更新", isPresented: Binding(get: { store.restartRequest != nil }, set: {
+            if !$0 { store.restartRequest = nil }
+        }), presenting: store.restartRequest) { request in
+            Button("重新启动") { Task { await store.restartApp(request, settings: tools) } }
+            Button("取消", role: .cancel) {}
+        } message: { request in
+            Text("重新启动设备 \(request.serial ?? "") 上的 \(request.package) 以加载新采集器。启动完成后可重新抓取。")
+        }
         .sheet(isPresented: Binding(get: { store.deviceSession.showApplications }, set: { store.deviceSession.showApplications = $0 })) {
             ApplicationPickerView(session: store.deviceSession)
         }
         .sheet(isPresented: Binding(get: { tools.managingProjects }, set: { tools.managingProjects = $0 })) {
             RecentProjectsView(settings: tools)
         }
+        .sheet(isPresented: $showingCaptureFilters) { CaptureFilterEditor(store: store) }
         .sheet(item: $store.rawPresentation) { RawJSONView(presentation: $0) }
         .task {
             await tools.loadEnvironmentIfNeeded()
@@ -127,7 +141,7 @@ struct WorkspaceView: View {
     }
 
     private var canCapture: Bool {
-        store.deviceSession.selectedDevice?.online == true && !store.deviceSession.resolvingCaptureTarget &&
+        !store.restartingApp && store.deviceSession.selectedDevice?.online == true && !store.deviceSession.resolvingCaptureTarget &&
             (store.deviceSession.automaticallySelectForeground || !store.deviceSession.packageName.isEmpty)
     }
 
@@ -334,6 +348,23 @@ final class PersistedSplitController: NSSplitViewController {
         let sizes = splitView.arrangedSubviews.map { Double(horizontal ? $0.frame.width : $0.frame.height) }
         guard sizes.count == panes.count, sizes.allSatisfy({ $0.isFinite && $0 > 0 }) else { return }
         UserDefaults.standard.set(sizes, forKey: storageKey)
+    }
+}
+
+private struct CaptureButtonStyle: ButtonStyle {
+    let stopping: Bool
+    @Environment(\.isEnabled) private var isEnabled
+
+    func makeBody(configuration: Configuration) -> some View {
+        let tint: Color = stopping ? .red : .accentColor
+        configuration.label
+            .font(.system(size: 15, weight: .semibold))
+            .foregroundStyle(.white)
+            .frame(width: 40, height: 28)
+            .background((isEnabled ? tint : .secondary).gradient, in: Capsule())
+            .brightness(configuration.isPressed ? -0.12 : 0)
+            .opacity(isEnabled ? 1 : 0.5)
+            .contentShape(Capsule())
     }
 }
 

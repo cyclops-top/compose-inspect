@@ -11,11 +11,18 @@ using System.Text.RegularExpressions;
 
 namespace CompScope;
 
-internal sealed record Capture(byte[] Json, JsonObject Document, byte[] Screenshot, Dictionary<int,byte[]> WindowImages);
+internal sealed record CaptureOptions(string[] Details, bool SourceOnly, string SkipNodes, string PruneNodes)
+{
+    public static readonly string[] AllDetails = ["parameters", "styles", "interactions", "viewport"];
+}
+
+internal sealed class RestartRequired(string message) : IOException(message) { }
+
+internal sealed record Capture(byte[] Json, JsonObject Document, byte[] Screenshot, Dictionary<int,byte[]> WindowImages, CaptureOptions Options, double? DisplayDensity);
 
 internal sealed class DeviceClient(string adb)
 {
-    public static readonly JsonDocumentOptions JsonOptions = new() { MaxDepth = 1024 };
+    public static readonly JsonDocumentOptions JsonOptions = new() { MaxDepth = 2048 };
 
     public async Task<byte[]> Run(CancellationToken token, params string[] args)
     {
@@ -60,7 +67,7 @@ internal sealed class DeviceClient(string adb)
         }
         var bytes = data.ToArray();
         var obj = JsonNode.Parse(bytes, documentOptions: JsonOptions)?.AsObject() ?? throw new InvalidDataException();
-        if (obj["error"] is {} error) throw new IOException(error.ToString());
+        ThrowIfError(obj);
         return (bytes, obj);
     }
 
@@ -91,9 +98,19 @@ internal sealed class DeviceClient(string adb)
         if (end<0 || payload[length-1]!=10) throw new InvalidDataException("SDK 响应不完整");
         var json=payload[..end];
         var doc=JsonNode.Parse(json,documentOptions:JsonOptions)!.AsObject();
-        if (doc["error"] is {} error) throw new IOException(error.ToString());
+        ThrowIfError(doc);
         var images=new Dictionary<int,byte[]>();
         int offset=end+1;
+        bool binary = request["snapshotFormat"] != null;
+        if (binary)
+        {
+            int count = (int?)doc["snapshotBytes"] ?? 0;
+            if ((string?)doc["snapshotFormat"] != "snapshot-protobuf-v1" || count <= 0 || count > length-offset-1)
+                throw new InvalidDataException("SDK 快照长度无效");
+            json = SnapshotProtobuf.Decode(payload.AsSpan(offset, count), doc);
+            doc = JsonNode.Parse(json, documentOptions: JsonOptions)!.AsObject();
+            offset += count;
+        }
         var windows=doc["windows"]!.AsArray();
         for (int i=0;i<windows.Count;i++) {
             if (windows[i]?["pngBytes"] is not {} count) continue;
@@ -102,11 +119,32 @@ internal sealed class DeviceClient(string adb)
             images.Add(i,payload[offset..(offset+bytes)]);
             offset+=bytes;
         }
-        if (offset!=length-(images.Count>0 ? 1 : 0)) throw new InvalidDataException("窗口截图长度不匹配");
+        if (offset!=length-(binary || images.Count>0 ? 1 : 0)) throw new InvalidDataException("窗口截图长度不匹配");
         return (json,doc,images);
     }
 
-    public async Task<Capture> Grab(string serial, string package, bool details, bool sourceOnly, CancellationToken token)
+    private static void ThrowIfError(JsonObject response)
+    {
+        if ((string?)response["error"] is not string message) return;
+        if ((string?)response["errorCode"] == "collector_restart_required" ||
+            message.EndsWith("请重启目标应用以切换采集器构建。") || message.EndsWith("请重启目标应用以切换采集器版本。"))
+            throw new RestartRequired(message);
+        throw new IOException(message);
+    }
+
+    public async Task Restart(string serial, string package, CancellationToken token)
+    {
+        var resolved = await Text(token, "-s", serial, "shell", "cmd", "package", "resolve-activity", "--brief",
+            "--user", "current", "-a", "android.intent.action.MAIN", "-c", "android.intent.category.LAUNCHER", "-p", package);
+        var activity = resolved.Split('\n').Last().Trim();
+        if (!activity.StartsWith(package + "/", StringComparison.Ordinal) || !Regex.IsMatch(activity, @"^[A-Za-z0-9_.]+/[A-Za-z0-9_.$]+$"))
+            throw new IOException("找不到应用启动入口，请在设备上手动重启。");
+        var result = await Text(token, "-s", serial, "shell", "am", "start", "-S", "-W", "--user", "current",
+            "-a", "android.intent.action.MAIN", "-c", "android.intent.category.LAUNCHER", "-n", $"'{activity}'");
+        if (!result.Split('\n').Any(line => line.Trim() == "Status: ok")) throw new IOException(result);
+    }
+
+    public async Task<Capture> Grab(string serial, string package, CaptureOptions options, CancellationToken token)
     {
         if (!Regex.IsMatch(package, @"^[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)+$"))
             throw new ArgumentException("请选择有效的应用包名");
@@ -159,18 +197,44 @@ internal sealed class DeviceClient(string adb)
                     (string?)ready["collectorVersion"] != (string?)manifest["version"])) throw new InvalidDataException("采集器版本不匹配");
             }
             var capabilities = ready["capabilities"]!.AsArray().Select(v => (string?)v).ToHashSet();
+            bool details = options.Details.Length > 0;
+            bool sourceOnly = options.SourceOnly;
             if (!capabilities.Contains(details ? "component-details-v1" : "geometry-only-v1") ||
                 (sourceOnly && !capabilities.Contains("source-only-v1"))) throw new InvalidDataException("请更新目标应用的 SDK");
+            if (details && options.Details.Length < CaptureOptions.AllDetails.Length)
+            {
+                if (!capabilities.Contains("detail-selection-v1")) throw new IOException("当前采集器不支持按项抓取组件详情");
+                request["detailSelection"] = string.Join(",", options.Details);
+            }
+            if (options.SkipNodes.Length + options.PruneNodes.Length > 0)
+            {
+                if (!capabilities.Contains("node-filters-v1")) throw new IOException("当前采集器不支持节点筛选");
+                request["skipNodes"] = options.SkipNodes;
+                request["pruneNodes"] = options.PruneNodes;
+            }
             request["command"]="capture-gzip";
             request["windowImages"]=capabilities.Contains("window-images-v1");
+            if (details && capabilities.Contains("snapshot-protobuf-v1")) request["snapshotFormat"] = "snapshot-protobuf-v1";
             request["geometryOnly"]=!details;
             request["onlySourceNodes"]=sourceOnly;
             var (bytes, document, images) = await ReadCapture(port, request, token);
             CheckIdentity(document);
             if ((bool?)document["complete"] != true || (bool?)document["geometryOnly"] != !details ||
                 document["diagnostics"] is not JsonArray { Count: 0 }) throw new InvalidDataException("SDK 返回了不完整的组件树");
-            var image = await Run(token, "-s", serial, "exec-out","screencap","-p");
-            return new(bytes, document, image, images);
+            if (document["detailSelection"] is JsonArray selection &&
+                !options.Details.ToHashSet().SetEquals(selection.Select(value => (string?)value ?? "")))
+                throw new InvalidDataException("SDK 返回的详情选项与请求不匹配");
+            byte[] image = images.Count > 0 ? [] : await Run(token, "-s", serial, "exec-out","screencap","-p");
+            double? density = null;
+            try
+            {
+                var output = await Text(token, "-s", serial, "shell", "wm", "density");
+                foreach (Match match in Regex.Matches(output, @"(?m)^(?:Physical|Override) density: (\d+)"))
+                    if (int.TryParse(match.Groups[1].Value, out int dpi) && dpi > 0) density = dpi / 160.0;
+            }
+            catch (IOException) { }
+            catch (OperationCanceledException) when (!token.IsCancellationRequested) { }
+            return new(bytes, document, image, images, options, density);
         }
         finally { await Text(CancellationToken.None, "-s", serial, "forward","--remove","tcp:" + port); }
     }

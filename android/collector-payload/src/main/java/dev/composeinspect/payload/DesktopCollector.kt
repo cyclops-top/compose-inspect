@@ -18,7 +18,7 @@ class DesktopCollector @JvmOverloads constructor(
     private val preloadedIndex: PackagedIndexV2.Provider? = null
 ) : CollectorEntry {
     override fun capabilities() = listOf("composition-tables", "call-source-locations", "gzip-json-v1",
-        "skip-overlays-v1", "source-only-v1", "geometry-only-v1", "component-details-v1", "snapshot-protobuf-v1") +
+        "detail-selection-v1", "node-filters-v1", "skip-overlays-v1", "source-only-v1", "geometry-only-v1", "component-details-v1", "snapshot-protobuf-v1") +
         if (android.os.Build.VERSION.SDK_INT >= 34) listOf("window-images-v1") else emptyList()
 
     private val index by lazy {
@@ -37,6 +37,7 @@ class DesktopCollector @JvmOverloads constructor(
         val sourceKeys = options.optJSONArray("sourceKeys")?.let { keys ->
             (0 until keys.length()).mapTo(HashSet()) { keys.getString(it) }
         }
+        fun names(key: String) = options.optString(key).split(',').filter { it.isNotEmpty() }.toSet()
         val waitStarted = android.os.SystemClock.elapsedRealtimeNanos()
         val signatures = index
         val waitMs = (android.os.SystemClock.elapsedRealtimeNanos() - waitStarted) / 1e6
@@ -45,7 +46,9 @@ class DesktopCollector @JvmOverloads constructor(
             val started = android.os.SystemClock.elapsedRealtimeNanos()
             ComposeCollector.capture(activities.toList(), options.optBoolean("skipOverlayWindows", false),
                 if (windowImages) copies::start else null, signatures, options.optBoolean("onlySourceNodes"), sourceKeys,
-                componentDetails = !options.optBoolean("geometryOnly", true)).apply {
+                componentDetails = !options.optBoolean("geometryOnly", true),
+                details = if (options.has("detailSelection")) names("detailSelection") else null,
+                skipNodes = names("skipNodes"), pruneNodes = names("pruneNodes")).apply {
                 put("timings", (optJSONObject("timings") ?: JSONObject())
                     .put("returnIndexWaitMs", waitMs)
                     .put("mainThreadQueueMs", (started - queued) / 1e6)

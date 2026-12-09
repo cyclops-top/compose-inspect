@@ -106,6 +106,7 @@ public struct CaptureMetadata: Codable, Equatable, Sendable {
     public let startedAt: Date
     public let finishedAt: Date
     public let diagnostics: [String]
+    public let displayDensity: Double?
     private enum Baseline: Codable, Equatable {
         case bytes(Data)
         case document(InspectorDocument)
@@ -129,7 +130,7 @@ public struct CaptureMetadata: Codable, Equatable, Sendable {
         }
     }
     private enum CodingKeys: String, CodingKey {
-        case serial, packageName, startedAt, finishedAt, diagnostics, baseline = "baselineJSON"
+        case serial, packageName, startedAt, finishedAt, diagnostics, displayDensity, baseline = "baselineJSON"
     }
     private let baseline: Baseline
     public var baselineJSON: Data { baseline.data }
@@ -141,11 +142,13 @@ public struct CaptureMetadata: Codable, Equatable, Sendable {
         self.startedAt = startedAt
         self.finishedAt = finishedAt
         self.diagnostics = diagnostics
+        self.displayDensity = nil
         self.baseline = .bytes(baselineJSON)
     }
 
     init(serial: String, packageName: String, startedAt: Date, finishedAt: Date,
-         diagnostics: [String], document: InspectorDocument) {
+         diagnostics: [String], document: InspectorDocument, displayDensity: Double? = nil) {
+        self.displayDensity = displayDensity
         self.serial = serial
         self.packageName = packageName
         self.startedAt = startedAt
@@ -183,6 +186,28 @@ public struct InspectorClient: Sendable {
         return String(decoding: output.stdout, as: UTF8.self).split(whereSeparator: \.isNewline)
             .filter { $0.hasPrefix("package:") }.map { String($0.dropFirst(8)).trimmingCharacters(in: .whitespacesAndNewlines) }.sorted()
     }
+    public func restartApp(serial: String, package: String) async throws {
+        guard !serial.isEmpty, Self.validPackage(package) else { throw CommandFailure.configuration("无效的重启目标。") }
+        let resolved = try await adb(["-s", serial, "shell", "cmd", "package", "resolve-activity", "--brief",
+                                      "--user", "current", "-a", "android.intent.action.MAIN",
+                                      "-c", "android.intent.category.LAUNCHER", "-p", package])
+        let component = String(decoding: resolved.stdout, as: UTF8.self)
+            .split(whereSeparator: \.isNewline).last.map(String.init) ?? ""
+        guard component.hasPrefix(package + "/"),
+              component.range(of: #"^[A-Za-z0-9_.]+/[A-Za-z0-9_.$]+$"#, options: .regularExpression) != nil else {
+            throw CommandFailure.failed("找不到 \(package) 的启动入口，请在设备上手动重启。")
+        }
+        let result = try await adb(["-s", serial, "shell", "am", "start", "-S", "-W", "--user", "current",
+                                    "-a", "android.intent.action.MAIN", "-c", "android.intent.category.LAUNCHER",
+                                    "-n", "'\(component)'"])
+        let output = String(decoding: result.stdout, as: UTF8.self)
+        guard output.components(separatedBy: .newlines).contains(where: {
+            $0.trimmingCharacters(in: .whitespacesAndNewlines) == "Status: ok"
+        }) else {
+            throw CommandFailure.failed("未能确认 \(package) 启动成功。\n" + output + String(decoding: result.stderr, as: UTF8.self))
+        }
+    }
+
     public func foregroundPackage(serial: String) async throws -> String? {
         let result = try await adb(["-s", serial, "shell", "dumpsys", "activity", "activities"])
         let text = String(decoding: result.stdout, as: UTF8.self)

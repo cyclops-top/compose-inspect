@@ -25,6 +25,7 @@ public sealed partial class InspectorWindow : Window
     private readonly Dictionary<TreeViewNode,Component> treeItems = [];
     private readonly ApplicationDataContainer settings = ApplicationData.Current.LocalSettings;
     private CancellationTokenSource? work;
+    private CaptureOptions options;
     private Capture? capture;
     private string captureSerial = "";
     private List<Component> nodes = [];
@@ -62,8 +63,12 @@ public sealed partial class InspectorWindow : Window
         string candidate = Path.Combine(sdk ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Android","Sdk"), "platform-tools","adb.exe");
         AdbPath.Text = settings.Values["adb"] as string ?? Environment.GetEnvironmentVariable("ADB") ?? (File.Exists(candidate) ? candidate : "adb.exe");
         Simplify.IsChecked = settings.Values["simplify"] as bool? ?? true;
-        Details.IsChecked = settings.Values["details"] as bool? ?? false;
-        SourceOnly.IsChecked = settings.Values["source"] as bool? ?? false;
+        Clickable.IsChecked = settings.Values["clickable"] as bool? ?? false;
+        var details = settings.Values["detailSelection"] as string;
+        options = new(details?.Split(',', StringSplitOptions.RemoveEmptyEntries) ??
+            (settings.Values["details"] as bool? == true ? CaptureOptions.AllDetails : []),
+            settings.Values["source"] as bool? ?? false, settings.Values["skipNodes"] as string ?? "",
+            settings.Values["pruneNodes"] as string ?? "");
         Closed += (_,_) => work?.Cancel();
         if (settings.Values["treeWidth"] is double tree) TreeColumn.Width=new GridLength(tree);
         if (settings.Values["infoWidth"] is double info) InfoColumn.Width=new GridLength(info);
@@ -108,13 +113,13 @@ public sealed partial class InspectorWindow : Window
         if (work != null) return;
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(90));
         work = timeout;
-        DeviceMenu.IsEnabled=AppMenu.IsEnabled=false;
+        DeviceMenu.IsEnabled=AppMenu.IsEnabled=OptionsButton.IsEnabled=false;
         CaptureIcon.Glyph="\uE71A"; ToolTipService.SetToolTip(GrabButton,"停止");
         try { await action(timeout.Token); }
         catch (OperationCanceledException) { Status.Text = "操作已取消或超时"; }
         catch (Exception ex) { Status.Text = ex.Message; }
         finally {
-            work=null; DeviceMenu.IsEnabled=AppMenu.IsEnabled=true;
+            work=null; DeviceMenu.IsEnabled=AppMenu.IsEnabled=OptionsButton.IsEnabled=true;
             CaptureIcon.Glyph="\uE722"; ToolTipService.SetToolTip(GrabButton,"获取界面"); GrabButton.IsEnabled=Devices.SelectedItem!=null;
         }
     }
@@ -144,6 +149,50 @@ public sealed partial class InspectorWindow : Window
         Status.Text = serial;
     }
 
+    private async void EditOptions(object sender, RoutedEventArgs e)
+    {
+        var panel = new StackPanel { Spacing = 6 };
+        string[] titles = ["组件参数", "布局样式", "交互状态", "列表视口"];
+        var checks = CaptureOptions.AllDetails.Select((key, i) => new CheckBox {
+            Content = titles[i], IsChecked = options.Details.Contains(key) }).ToArray();
+        foreach (var check in checks) panel.Children.Add(check);
+        var source = new CheckBox { Content = "仅采集有源码的组件", IsChecked = options.SourceOnly };
+        var skip = new TextBox { Header = "仅跳过节点（函数名用逗号分隔）", Text = options.SkipNodes };
+        var prune = new TextBox { Header = "跳过整棵子树（函数名用逗号分隔）", Text = options.PruneNodes };
+        var error = new TextBlock();
+        panel.Children.Add(source);
+        panel.Children.Add(skip);
+        panel.Children.Add(prune);
+        panel.Children.Add(error);
+        var dialog = new ContentDialog { Title = "抓取选项", XamlRoot = Picture.XamlRoot, Content = new ScrollViewer { Content = panel },
+            PrimaryButtonText = "保存", CloseButtonText = "取消" };
+        static string[] Names(string value) => value.Split(new[] { ',', '，' }, StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries);
+        dialog.PrimaryButtonClick += (_, args) => {
+            var names = Names(skip.Text).Concat(Names(prune.Text)).ToArray();
+            if (names.Distinct().Count() != names.Length) {
+                error.Text = "同一个函数名只能设置一条规则。";
+                args.Cancel = true;
+            }
+        };
+        if (await dialog.ShowAsync() != ContentDialogResult.Primary) return;
+        options = new(CaptureOptions.AllDetails.Where((_, i) => checks[i].IsChecked == true).ToArray(),
+            source.IsChecked == true, string.Join(",", Names(skip.Text)), string.Join(",", Names(prune.Text)));
+        settings.Values["detailSelection"] = string.Join(",", options.Details);
+        settings.Values["source"] = options.SourceOnly;
+        settings.Values["skipNodes"] = options.SkipNodes;
+        settings.Values["pruneNodes"] = options.PruneNodes;
+    }
+
+    private async Task OfferRestart(DeviceClient client, string serial, string package, CancellationToken token)
+    {
+        Status.Text = "目标应用需要重新启动";
+        var dialog = new ContentDialog { Title = "需要重启目标应用", Content = $"重启设备 {serial} 上的 {package} 后可以使用新采集器。",
+            XamlRoot = Picture.XamlRoot, PrimaryButtonText = "重新启动", CloseButtonText = "取消" };
+        if (await dialog.ShowAsync() != ContentDialogResult.Primary) return;
+        await client.Restart(serial, package, token);
+        Status.Text = $"已重新启动 {package}，可以重新抓取。";
+    }
+
     private async void Grab(object sender, RoutedEventArgs e) => await Busy(async token => {
         if (Devices.SelectedItem is not string serial) throw new InvalidOperationException("请先选择设备");
         var client = Client();
@@ -155,12 +204,11 @@ public sealed partial class InspectorWindow : Window
             if (!match.Success) throw new IOException("无法识别前台应用，可关闭自动识别后手动选择");
             Packages.Text = package = match.Groups[1].Value;
         }
-        bool details = Details.IsChecked == true, source = SourceOnly.IsChecked == true;
-        settings.Values["details"] = details;
-        settings.Values["source"] = source;
         ResetIssues();
         Status.Text = "正在抓取 " + package;
-        var next = await client.Grab(serial, package, details, source, token);
+        Capture next;
+        try { next = await client.Grab(serial, package, options, token); }
+        catch (RestartRequired) { await OfferRestart(client, serial, package, token); return; }
         var parsed = await Task.Run(() => Component.Parse(next.Document), token);
         next=next with {Screenshot=await Task.Run(()=>WindowScreenshot.Composite(next,token),token)};
         var bitmap=await DecodeImage(next.Screenshot);
@@ -175,7 +223,13 @@ public sealed partial class InspectorWindow : Window
         CaptureInfo.Visibility=Visibility.Visible; CaptureSummary.Text=$"本次通过 SDK 获取\n{package}\n{parsed.Count} 个组件";
         ResetScene(this,new RoutedEventArgs());
         selecting=true;
-        PropertyTab.ItemsSource=details ? new[]{"基础","定位","参数","状态","样式"} : new[]{"基础","定位"};
+        var details = next.Options.Details;
+        Clickable.IsEnabled = details.Contains("interactions");
+        var tabs = new List<string> { "基础", "定位" };
+        if (details.Length > 0) tabs.Add("参数");
+        if (details.Any(d => d != "styles")) tabs.Add("状态");
+        if (details.Contains("styles") || details.Contains("parameters")) tabs.Add("样式");
+        PropertyTab.ItemsSource = tabs;
         PropertyTab.SelectedIndex=0; selecting=false;
         nodes = parsed;
         Screen.Source = bitmap;
@@ -195,11 +249,12 @@ public sealed partial class InspectorWindow : Window
             throw new InvalidOperationException("选择组件并输入预期文本");
         if (Devices.SelectedItem as string != captureSerial) throw new InvalidOperationException("设备已改变，请重新抓取");
         var doc=current.Document;
-        if ((bool?)doc["geometryOnly"] != false) throw new InvalidOperationException("请开启组件详情并重新抓取");
+        if (!current.Options.Details.Contains("interactions")) throw new InvalidOperationException("请开启交互状态并重新抓取");
         string package=(string)doc["packageName"]!;
         var client=Client();
-        await ClickVerifier.Run(client,captureSerial,package,(int)doc["pid"]!,node,nodes,(bool?)doc["onlySourceNodes"]==true,
-            ExpectedText.Text,(int)Picture.Width,(int)Picture.Height,token);
+        try { await ClickVerifier.Run(client,captureSerial,package,(int)doc["pid"]!,node,nodes,current.Options,
+            ExpectedText.Text,(int)Picture.Width,(int)Picture.Height,token); }
+        catch (RestartRequired) { await OfferRestart(client, captureSerial, package, token); return; }
         Status.Text="单次点击验证成功";
     });
     private void Stop(object sender, RoutedEventArgs e) => work?.Cancel();
@@ -236,10 +291,13 @@ public sealed partial class InspectorWindow : Window
         }
         pixels=null;
         visible.Clear(); treeItems.Clear(); Tree.RootNodes.Clear(); lastHits.Clear();
+        bool clickableOnly = Clickable.IsEnabled && Clickable.IsChecked == true;
+        Simplify.IsEnabled = !clickableOnly;
         foreach (var n in nodes)
         {
+            if (clickableOnly && (bool?)(n.Raw["interaction"] ?? n.Layout?["interaction"])?["hasClickAction"] != true) continue;
             if (WindowsMenu.SelectedIndex > 0 && n.Window != WindowsMenu.SelectedIndex - 1) continue;
-            if (Simplify.IsChecked == true && n.Parent!=null && IsImplementationNode(n)) continue;
+            if ((clickableOnly || Simplify.IsChecked == true) && n.Parent!=null && IsImplementationNode(n)) continue;
             if (!n.Name.Contains(Search.Text,StringComparison.OrdinalIgnoreCase)) continue;
             var item = new TreeViewNode { Content = n.Name, IsExpanded = n.Parent == null };
             visible.Add(n,item); treeItems.Add(item,n);
@@ -252,6 +310,7 @@ public sealed partial class InspectorWindow : Window
     }
     private void SimplifyChanged(object sender, RoutedEventArgs e)
     {
+        settings.Values["clickable"]=Clickable.IsChecked==true;
         settings.Values["simplify"]=Simplify.IsChecked==true;
         Rebuild();
     }
@@ -360,26 +419,39 @@ public sealed partial class InspectorWindow : Window
         if (PanTool.IsChecked==true || SpaceDown()) return;
         var point = e.GetPosition(Picture);
         if (ColorPick.IsChecked == true) { ReadColor(point); return; }
-        var hits = visible.Keys.Reverse().Where(n => n.Bounds.Contains(point))
-            .OrderBy(n => n.Bounds.Width * n.Bounds.Height).ToList();
-        if (SkipBounds.IsChecked==true) hits=hits.DistinctBy(n=>n.Bounds).ToList();
+        var hits = Candidates(point);
         int index = hits.SequenceEqual(lastHits) && selected != null ? hits.IndexOf(selected) + 1 : 0;
         lastHits = hits;
         Select(hits.Count == 0 ? null : hits[index % hits.Count]);
+    }
+
+    private List<Component> Candidates(Point point)
+    {
+        var hits = visible.Keys.Reverse().Where(n => n.Bounds.Contains(point))
+            .OrderBy(n => n.Bounds.Width * n.Bounds.Height).ToList();
+        if (SkipBounds.IsChecked != true) return hits;
+        var candidates = hits.ToHashSet();
+        return hits.Where(node => {
+            for (var parent = node.Parent; parent != null; parent = parent.Parent)
+                if (candidates.Contains(parent) && parent.Bounds == node.Bounds) return false;
+            return true;
+        }).ToList();
     }
 
     private void Measure(object sender,PointerRoutedEventArgs args)
     {
         if (selected == null || capture == null) return;
         var point=args.GetCurrentPoint(Picture).Position;
-        var hovered=visible.Keys.Where(n=>n!=selected && n.Bounds.Contains(point))
-            .OrderBy(n=>n.Bounds.Width*n.Bounds.Height).ThenByDescending(n=>n.Depth).FirstOrDefault();
+        var hovered=Candidates(point).FirstOrDefault(n => n != selected);
         if (hovered == null) return;
         var a=selected.Bounds; var b=hovered.Bounds;
         double x=Math.Max(0,Math.Max(a.Left-b.Right,b.Left-a.Right));
         double y=Math.Max(0,Math.Max(a.Top-b.Bottom,b.Top-a.Bottom));
-        Status.Text=x>0 || y>0 ? $"{hovered.Name} · 水平间距 {x:g} px · 垂直间距 {y:g} px"
-            : $"{hovered.Name} · 边缘偏移 L {b.Left-a.Left:g}  T {b.Top-a.Top:g}  R {a.Right-b.Right:g}  B {a.Bottom-b.Bottom:g} px";
+        var densities = new[] { (double?)selected.Style?["density"], (double?)hovered.Style?["density"], capture.DisplayDensity };
+        double density = densities.OfType<double>().FirstOrDefault(d => double.IsFinite(d) && d > 0);
+        string Distance(double px) => density > 0 ? $"{px / density:0.##} dp" : $"{px:g} px";
+        Status.Text=x>0 || y>0 ? $"{hovered.Name} · 水平间距 {Distance(x)} · 垂直间距 {Distance(y)}"
+            : $"{hovered.Name} · 边缘偏移 L {Distance(b.Left-a.Left)}  T {Distance(b.Top-a.Top)}  R {Distance(a.Right-b.Right)}  B {Distance(a.Bottom-b.Bottom)}";
     }
     private static int EstimateTokens(string value)
     {
@@ -398,8 +470,8 @@ public sealed partial class InspectorWindow : Window
         selected = item;
         NoSelection.Visibility=item==null ? Visibility.Visible : Visibility.Collapsed;
         PropertyPane.Visibility=item==null ? Visibility.Collapsed : Visibility.Visible;
-        SourceButton.Visibility=PropertyTab.SelectedIndex==1 ? Visibility.Visible : Visibility.Collapsed;
-        VerifyPane.Visibility=PropertyTab.SelectedIndex==3 ? Visibility.Visible : Visibility.Collapsed;
+        SourceButton.Visibility=PropertyTab.SelectedItem as string == "定位" ? Visibility.Visible : Visibility.Collapsed;
+        VerifyPane.Visibility=PropertyTab.SelectedItem as string == "状态" && capture?.Options.Details.Contains("interactions") == true ? Visibility.Visible : Visibility.Collapsed;
         Heading.Text = item?.Name ?? "";
         Location.Text = item?.Source ?? "";
         Fields.Children.Clear();
@@ -413,17 +485,22 @@ public sealed partial class InspectorWindow : Window
                 for (var p = row.Parent; p != null; p = p.Parent) p.IsExpanded = true;
                 Tree.SelectedNode = row;
             }
-            var keys = PropertyTab.SelectedIndex switch {
-                0 => new[]{"name","kind","boundsInWindow"}, 1 => new[]{"source","sourceInfo"},
-                3 => new[]{"interaction","interactionError"}, _ => Array.Empty<string>()
+            var keys = (PropertyTab.SelectedItem as string) switch {
+                "基础" => new[]{"name","kind","boundsInWindow"}, "定位" => new[]{"source","sourceInfo"},
+                "状态" => new[]{"interaction","interactionError"}, _ => Array.Empty<string>()
             };
             var fields = item.Raw.Where(f=>keys.Contains(f.Key)).ToList();
-            if (PropertyTab.SelectedIndex==2 && item.Raw["parameters"] is JsonArray parameters)
+            if (PropertyTab.SelectedItem as string == "参数" && item.Raw["parameters"] is JsonArray parameters)
                 foreach (var parameter in parameters)
                     fields.Add(new(parameter?["name"]?.ToString() ?? "参数",parameter?["value"]));
-            if (PropertyTab.SelectedIndex==4 && item.Style is {} style) fields.Add(new("布局样式",style));
-            if (PropertyTab.SelectedIndex==3 && item.Layout?["interaction"] is {} interaction && item.Raw["interaction"] == null)
+            if (PropertyTab.SelectedItem as string == "样式" && item.Style is {} style) fields.Add(new("布局样式",style));
+            if (PropertyTab.SelectedItem as string == "状态" && item.Layout?["interaction"] is {} interaction && item.Raw["interaction"] == null)
                 fields.Add(new("交互状态",interaction));
+            if (PropertyTab.SelectedItem as string == "状态" && capture?.Options.Details.Contains("viewport") == true &&
+                item.Raw["parameters"] is JsonArray stateParameters)
+                foreach (var parameter in stateParameters)
+                    if (parameter?["value"] is JsonObject value && value["viewport"] is {} viewport)
+                        fields.Add(new("列表视口", viewport));
             foreach (var field in fields)
             {
                 var label = field.Key + " · " + field.Value;

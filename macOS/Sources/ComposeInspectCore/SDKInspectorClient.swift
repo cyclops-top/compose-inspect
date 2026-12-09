@@ -1,6 +1,14 @@
 import Foundation
 import CryptoKit
 
+public struct CollectorRestartRequired: LocalizedError {
+    public let serial: String?
+    public let package: String
+    public var errorDescription: String? {
+        "采集器更新了。请把设备上正在调试的 App 完全退出，再打开，然后重新抓取。"
+    }
+}
+
 public struct SDKInspectorClient: Sendable {
     public static let supportedSDKVersion = "2.0.2"
     static func supports(_ reported: String?) -> Bool {
@@ -22,7 +30,7 @@ public struct SDKInspectorClient: Sendable {
     public init(tools: InspectorToolchain) { adb = InspectorClient(tools: tools) }
 
     public func capture(serial: String, package: String, deviceName: String, windowImages: Bool = false, componentDetails: Bool = false, onlySourceNodes: Bool = false,
-                        sourceKeys: [String]? = nil,
+                        sourceKeys: [String]? = nil, details: Set<CaptureDetail>? = nil,
                         progress: @escaping @Sendable (String) async -> Void = { _ in }) async throws -> CapturedSnapshot {
         guard InspectorClient.validPackage(package) else { throw CommandFailure.configuration("无效包名") }
         try Task.checkCancellation()
@@ -39,7 +47,7 @@ public struct SDKInspectorClient: Sendable {
         do {
             try Task.checkCancellation()
             result = try await capture(port: port, serial: serial, package: package, deviceName: deviceName,
-                                       windowImages: windowImages, componentDetails: componentDetails, onlySourceNodes: onlySourceNodes, sourceKeys: sourceKeys, progress: progress)
+                                       windowImages: windowImages, details: details ?? (componentDetails ? Set(CaptureDetail.allCases) : []), onlySourceNodes: onlySourceNodes, sourceKeys: sourceKeys, progress: progress)
         } catch {
             await removeForward(port: port, serial: serial)
             throw error
@@ -54,12 +62,12 @@ public struct SDKInspectorClient: Sendable {
         await Task.detached { _ = try? await adb.adb(["-s", serial, "forward", "--remove", "tcp:\(port)"], timeout: 5) }.value
     }
 
-    static func validateResponse(_ data: Data, package: String, expectedPID: Int64? = nil) throws -> InspectorDocument {
+    static func validateResponse(_ data: Data, package: String, serial: String? = nil, expectedPID: Int64? = nil) throws -> InspectorDocument {
         let document = try InspectorDocument(data: data)
         if let error = document.root["error"]?.string {
             if document.root["errorCode"]?.string == "collector_restart_required" ||
                 error.hasSuffix("请重启目标应用以切换采集器构建。") || error.hasSuffix("请重启目标应用以切换采集器版本。") {
-                throw CommandFailure.failed("采集器更新了。请把设备上正在调试的 App 完全退出，再打开，然后重新抓取。")
+                throw CollectorRestartRequired(serial: serial, package: package)
             }
             throw CommandFailure.failed("SDK：\(error)")
         }
@@ -73,7 +81,7 @@ public struct SDKInspectorClient: Sendable {
         return document
     }
 
-    private func capture(port: UInt16, serial: String, package: String, deviceName: String, windowImages: Bool, componentDetails: Bool, onlySourceNodes: Bool, sourceKeys: [String]?,
+    private func capture(port: UInt16, serial: String, package: String, deviceName: String, windowImages: Bool, details: Set<CaptureDetail>, onlySourceNodes: Bool, sourceKeys: [String]?,
                          progress: @escaping @Sendable (String) async -> Void) async throws -> CapturedSnapshot {
         let started = Date()
         let helloData: Data
@@ -92,7 +100,7 @@ public struct SDKInspectorClient: Sendable {
             try Task.checkCancellation()
             throw CommandFailure.failed("无法连接 \(package) 的采集 SDK。请确认调试包已接入 CompScope 插件，并已安装、打开该版本。\n\(handshakeError.localizedDescription)")
         }
-        var hello = try Self.validateResponse(helloData, package: package)
+        var hello = try Self.validateResponse(helloData, package: package, serial: serial)
         let pid = hello.root["pid"]!.int64!
         var collectorLog: String?
         var collectorOptions: [String: String] = [:]
@@ -105,7 +113,7 @@ public struct SDKInspectorClient: Sendable {
             func negotiate(_ command: String, body: Data? = nil) async throws -> InspectorDocument {
                 let data = try await SDKTransport.request(port: port, command: command, timeout: 20,
                                                           maxBytes: 65536, collector: collectorOptions, body: body)
-                return try Self.validateResponse(data, package: package, expectedPID: pid)
+                return try Self.validateResponse(data, package: package, serial: serial, expectedPID: pid)
             }
             hello = try await negotiate("prepare")
             if hello.root["state"]?.string == "missing" {
@@ -125,14 +133,33 @@ public struct SDKInspectorClient: Sendable {
         guard hello.root["capabilities"]?.array?.contains(.string("gzip-json-v1")) == true else {
             throw CommandFailure.failed("SDK 缺少压缩采集能力，请使用 SDK \(Self.supportedSDKVersion)。")
         }
+        for (key, option) in [("captureSkipNodes", "skipNodes"), ("capturePruneNodes", "pruneNodes")] {
+            let names = (UserDefaults.standard.string(forKey: key) ?? "")
+                .components(separatedBy: CharacterSet(charactersIn: ",，"))
+                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+            if !names.isEmpty {
+                guard hello.root["capabilities"]?.array?.contains(.string("node-filters-v1")) == true else {
+                    throw CommandFailure.failed("当前采集器不支持全局节点过滤，请更新采集器后重新抓取。")
+                }
+                collectorOptions[option] = names.joined(separator: ",")
+            }
+        }
         let readStarted = Date()
         let paired = windowImages && hello.root["capabilities"]?.array?.contains(.string("window-images-v1")) == true
         let filterAtSource = onlySourceNodes && hello.root["capabilities"]?.array?.contains(.string("source-only-v1")) == true
         guard hello.root["capabilities"]?.array?.contains(.string("geometry-only-v1")) == true else {
             throw CommandFailure.failed("目标应用的 SDK 不支持快速采集。请更新调试依赖并重新构建、安装目标应用。")
         }
+        let componentDetails = !details.isEmpty
+        let selected = CaptureDetail.allCases.filter(details.contains)
+        if componentDetails && details != Set(CaptureDetail.allCases) {
+            guard hello.root["capabilities"]?.array?.contains(.string("detail-selection-v1")) == true else {
+                throw CommandFailure.failed("当前采集器不支持按项抓取组件详情，请更新采集器。")
+            }
+            collectorOptions["detailSelection"] = selected.map(\.rawValue).joined(separator: ",")
+        }
         if componentDetails && hello.root["capabilities"]?.array?.contains(.string("component-details-v1")) != true {
-            throw CommandFailure.failed("目标应用的 SDK 不支持组件详情。请更新调试依赖并重新安装目标应用，或在设置中关闭“采集组件详情”。")
+            throw CommandFailure.failed("目标应用的 SDK 不支持组件详情。请更新调试依赖并重新安装目标应用，或在“抓取选项”中关闭全部详情。")
         }
         await progress(paired ? "正在读取各窗口的组件树和截图…" : "通过 SDK 读取组件树…")
         let useProtobuf = componentDetails && hello.root["capabilities"]?.array?.contains(.string("snapshot-protobuf-v1")) == true
@@ -145,7 +172,7 @@ public struct SDKInspectorClient: Sendable {
         let separator = (paired || useProtobuf) ? payload.firstIndex(of: 10) : nil
         let data = separator.map { Data(payload[..<$0]) } ?? payload
         var remaining = separator.map { payload.suffix(from: $0 + 1) } ?? Data()
-        let header = try Self.validateResponse(data, package: package, expectedPID: pid)
+        let header = try Self.validateResponse(data, package: package, serial: serial, expectedPID: pid)
         let document: InspectorDocument
         if useProtobuf {
             guard header.root["snapshotFormat"]?.string == "snapshot-protobuf-v1",
@@ -193,7 +220,7 @@ public struct SDKInspectorClient: Sendable {
             logs.append(String(format: "耗时：Android Protobuf 编码 %.0f 毫秒。", ms))
         }
         if let collectorLog { logs.append(collectorLog) }
-        logs.append(componentDetails ? "采集模式：组件详情（参数、样式与交互）。" : "采集模式：快速采集（结构、源码与边界）。")
+        logs.append(componentDetails ? "采集模式：组件详情（\(selected.map(\.title).joined(separator: "、"))）。" : "采集模式：快速采集（结构、源码与边界）。")
         if onlySourceNodes {
             if sourceKeys != nil && filterAtSource && document.root["projectSourcesOnly"]?.boolean != true {
                 logs.append("工程索引超过请求上限，SDK 已按源码位置采集，工程匹配由桌面完成。")
@@ -213,8 +240,16 @@ public struct SDKInspectorClient: Sendable {
             logs.append(String(format: "Android 分阶段：样式 %.0f 毫秒；组件树 %.0f 毫秒（其中参数提取 %.0f 毫秒）。",
                                styles, tree, parameters))
         }
+        let densityOutput = try? await adb.adb(["-s", serial, "shell", "wm", "density"], timeout: 3)
+        let displayDensity = densityOutput.flatMap { output in
+            String(decoding: output.stdout, as: UTF8.self).split(whereSeparator: \.isNewline).reversed().compactMap { line -> Double? in
+                guard line.hasPrefix("Override density:") || line.hasPrefix("Physical density:"),
+                      let field = line.split(separator: " ").last, let dpi = Int(field), dpi > 0 else { return nil }
+                return Double(dpi) / 160
+            }.first
+        }
         let metadata = CaptureMetadata(serial: serial, packageName: package, startedAt: started, finishedAt: Date(),
-                                       diagnostics: logs, document: document)
+                                       diagnostics: logs, document: document, displayDensity: displayDensity)
         try Task.checkCancellation()
         var images: [String: CapturedSnapshot.WindowImage] = [:]
         if paired {

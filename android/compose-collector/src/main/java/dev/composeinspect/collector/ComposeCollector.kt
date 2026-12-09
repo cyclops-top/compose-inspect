@@ -22,6 +22,18 @@ import java.util.IdentityHashMap
 /** Reads Compose tooling tables. Does not install an agent or modify business compositions. */
 object ComposeCollector {
     private data class Boundary(val layout: Any, val bounds: androidx.compose.ui.unit.IntRect)
+    // mapTree computes source locations post-order. Keep the pruned call itself in
+    // its sibling sequence so later calls retain their original source offsets.
+    private class FilterGroup(val original: CompositionGroup, val prune: Set<String>) : CompositionGroup by original {
+        private val pruned = original.sourceInfo?.let { info ->
+            (info.startsWith("C(") || info.startsWith("CC(")) &&
+                info.substringAfter('(').substringBefore(')') in prune
+        } == true
+        override val compositionGroups: Iterable<CompositionGroup>
+            get() = if (pruned) emptyList() else original.compositionGroups.asSequence()
+                .map { FilterGroup(it, prune) }.asIterable()
+    }
+
     private data class Branch(val nodes: List<NodeDto>, val boundaries: List<Boundary>)
 
     private val textFields = setOf("text", "style", "color", "fontSize", "fontWeight", "fontFamily",
@@ -29,11 +41,13 @@ object ComposeCollector {
     private val surfaceFields = setOf("shape", "color", "containerColor", "backgroundColor", "contentColor", "enabled")
     private val imageFields = setOf("contentDescription", "tint", "alpha", "contentScale", "alignment")
     private val listFields = setOf("state", "reverseLayout", "userScrollEnabled")
-    private fun fieldsFor(name: String?): Set<String> = when {
+    private fun fieldsFor(name: String?, parameters: Boolean, viewport: Boolean): Set<String> = when {
+        name == "LazyColumn" || name == "LazyRow" || name == "LazyVerticalGrid" || name == "LazyHorizontalGrid" ->
+            if (viewport) listFields else emptySet()
+        !parameters -> emptySet()
         name == "Text" || name == "BasicText" -> textFields
         name == "Surface" || name?.endsWith("Button") == true || name?.endsWith("Card") == true -> surfaceFields
         name == "Image" || name == "Icon" -> imageFields
-        name == "LazyColumn" || name == "LazyRow" || name == "LazyVerticalGrid" || name == "LazyHorizontalGrid" -> listFields
         else -> emptySet()
     }
 
@@ -49,7 +63,8 @@ object ComposeCollector {
 
     fun capture(activities: Collection<Activity>, skipOverlayWindows: Boolean,
                 captureWindow: ((View, JSONObject) -> Unit)?, returnTypes: ComposableReturns,
-                onlySourceNodes: Boolean, sourceKeys: Set<String>? = null, componentDetails: Boolean = false): JSONObject {
+                onlySourceNodes: Boolean, sourceKeys: Set<String>? = null, componentDetails: Boolean = false,
+                skipNodes: Set<String> = emptySet(), pruneNodes: Set<String> = emptySet(), details: Set<String>? = null): JSONObject {
         check(Looper.myLooper() == Looper.getMainLooper())
         val diagnostics = mutableListOf<String>()
         val warnings = mutableListOf<String>()
@@ -62,7 +77,12 @@ object ComposeCollector {
         val seen = Collections.newSetFromMap(IdentityHashMap<CompositionData, Boolean>())
         // Lazy item tables share source metadata, but never cache captured application values.
         val contextCache = ContextCache()
-        val encoder = if (componentDetails) ValueEncoder() else null
+        val selected = if (componentDetails) details ?: setOf("parameters", "styles", "interactions", "viewport") else emptySet()
+        val parametersEnabled = "parameters" in selected
+        val viewportEnabled = "viewport" in selected
+        val stylesEnabled = "styles" in selected
+        val interactionsEnabled = "interactions" in selected
+        val encoder = if (parametersEnabled || viewportEnabled) ValueEncoder() else null
         var styleNanos = 0L
         var parameterNanos = 0L
         var parameterCount = 0
@@ -94,24 +114,38 @@ object ComposeCollector {
                     startCopy?.invoke(root, window)
                     startCopy = null
                     val firstTable = tables.size
-                    val included = if (componentDetails && onlySourceNodes) Collections.newSetFromMap(IdentityHashMap<Any, Boolean>()) else null
-                    val semantics = if (componentDetails) LayoutInteractions(view as? androidx.compose.ui.node.RootForTest) else null
+                    val included = if (stylesEnabled && (onlySourceNodes || skipNodes.isNotEmpty() || pruneNodes.isNotEmpty())) Collections.newSetFromMap(IdentityHashMap<Any, Boolean>()) else null
+                    val semantics = if (interactionsEnabled) LayoutInteractions(view as? androidx.compose.ui.node.RootForTest) else null
                     val interactions = IdentityHashMap<Any, Pair<JSONObject?, String?>>()
                     val treeStarted = System.nanoTime()
                     // Compose may return an equal, freshly wrapped parent composition.
                     val anchorsByTable = mutableMapOf<CompositionData, MutableMap<CompositionGroup, MutableList<CompositionData>>>()
+                    val nestedTables = mutableSetOf<CompositionData>()
                     for (child in hostTables) {
                         val instance = child.findCompositionInstance() ?: continue
                         val parent = instance.parent?.data ?: continue
                         val anchor = instance.findContextGroup() ?: continue
+                        nestedTables.add(child)
                         anchorsByTable.getOrPut(parent) { mutableMapOf() }.getOrPut(anchor) { mutableListOf() }.add(child)
                     }
                     val trees = IdentityHashMap<CompositionData, List<NodeDto>>()
+                    val gridItemIndices = IdentityHashMap<CompositionData, Int>()
                     val attached = Collections.newSetFromMap(IdentityHashMap<CompositionData, Boolean>())
                     fun collectTable(table: CompositionData): List<NodeDto> = trees.getOrPut(table) {
                         val anchors = anchorsByTable[table]
                         try {
-                            table.mapTree<Branch>(factory = collect@{ group, context, children ->
+                            val traversal = if (pruneNodes.isEmpty()) table else object : CompositionData by table {
+                                override val compositionGroups get() = table.compositionGroups.map { FilterGroup(it, pruneNodes) }
+                            }
+                            traversal.mapTree<Branch>(factory = collect@{ wrapped, context, children ->
+                                val group = (wrapped as? FilterGroup)?.original ?: wrapped
+                                if (context.name in pruneNodes) return@collect null
+                                // The grid provider receives the data index even in geometry-only captures.
+                                // Read it before source/skip filters can lift the Item wrapper.
+                                if (context.name == "Item" && group.sourceInfo?.endsWith(":LazyGridItemProvider.kt#7791vq") == true) {
+                                    val index = context.parameters.firstOrNull { it.name == "index" }?.value as? Int
+                                    if (index != null && index >= 0) gridItemIndices[table] = index
+                                }
                                 check(++groups <= 30000) { "Group limit exceeded (30000); capture rejected" }
                                 val descendants = when (children.size) {
                                     0 -> emptyList()
@@ -130,9 +164,16 @@ object ComposeCollector {
                                 val nested = anchors?.remove(group)
                                 val allChildren = if (nested == null) descendants else {
                                     attached.addAll(nested)
-                                    descendants + nested.flatMap(::collectTable)
+                                    nested.forEach(::collectTable)
+                                    // Reorder only indexed grid tables sharing this anchor. Keep other
+                                    // subcompositions in their original slots and each item subtree intact.
+                                    val ordered = nested.filter { it in gridItemIndices }.sortedBy { gridItemIndices[it] }.iterator()
+                                    descendants + nested.flatMap { child ->
+                                        trees.getValue(if (child in gridItemIndices) ordered.next() else child)
+                                    }
                                 }
                                 val name = context.name
+                                if (name in skipNodes) return@collect Branch(allChildren, boundaries)
                                 val sourceInfo = group.sourceInfo
                                 if (node == null && returnTypes.returnsValue(name, sourceInfo)) {
                                     filteredValueCalls++
@@ -165,7 +206,7 @@ object ComposeCollector {
                                 val box = listOf(bounds.left, bounds.top, bounds.right, bounds.bottom)
                                 if (name != null) named++
                                 if (location != null) located++
-                                val fields = if (componentDetails) fieldsFor(name) else emptySet()
+                                val fields = fieldsFor(name, parametersEnabled, viewportEnabled)
                                 val parameters = if (encoder != null && fields.isNotEmpty()) {
                                     val started = System.nanoTime()
                                     context.parameters.mapNotNull { param ->
@@ -175,12 +216,12 @@ object ComposeCollector {
                                     }.also { parameterNanos += System.nanoTime() - started; parameterCount += it.size }
                                 } else emptyList()
                                 val layout = when {
-                                    !componentDetails -> null
-                                    included == null -> node
+                                    !stylesEnabled && !interactionsEnabled -> null
+                                    !onlySourceNodes -> node
                                     else -> boundaries.singleOrNull()?.takeIf { it.bounds == bounds }?.layout
                                 }
+                                if (layout != null) included?.add(layout)
                                 val interaction = if (layout != null && semantics != null) {
-                                    included?.add(layout)
                                     interactions.getOrPut(layout) {
                                         try { semantics.read(layout) to null }
                                         catch (e: Exception) { null to e.javaClass.simpleName }
@@ -196,16 +237,17 @@ object ComposeCollector {
                             emptyList()
                         }
                     }
-                    hostTables.forEach(::collectTable)
-                    for (table in hostTables) {
+                    val rootsToCollect = if (pruneNodes.isEmpty()) hostTables else hostTables.filter { it !in nestedTables }
+                    rootsToCollect.forEach(::collectTable)
+                    for (table in rootsToCollect) {
                         if (table in attached) continue
                         val tree = JSONObject().put("name", JSONObject.NULL).put("children", Protocol.array(trees.getValue(table)))
                         tables += JSONObject().put("hostView", view.javaClass.name).put("tree", tree)
                     }
                     treeNanos += System.nanoTime() - treeStarted
-                    if (componentDetails) {
+                    if (stylesEnabled) {
                         val started = System.nanoTime()
-                        LayoutStyles.capture(view, included)?.let { catalog ->
+                        LayoutStyles.capture(view, included, selectedOnly = pruneNodes.isNotEmpty())?.let { catalog ->
                             for (i in firstTable until tables.size) tables[i].put("styleCatalogIndex", catalogs.length())
                             catalogs.put(catalog)
                         }
@@ -230,7 +272,7 @@ object ComposeCollector {
             .put("warnings", Protocol.array(warnings))
             .put("diagnostics", Protocol.array(diagnostics))
             .put("complete", diagnostics.isEmpty())
-        result.put("geometryOnly", !componentDetails)
+        result.put("geometryOnly", selected.isEmpty()).put("detailSelection", JSONArray(selected.toList()))
         if (onlySourceNodes) {
             result.put("onlySourceNodes", true)
             result.getJSONObject("stats").put("skippedWithoutSource", skippedWithoutSource)

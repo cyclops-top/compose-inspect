@@ -16,10 +16,9 @@ struct ComponentMeasurement {
     let coincidentCenter: CGPoint?
     let density: Double?
 
-    init?(from selected: CGRect, to hovered: CGRect, selectedDensity: Double?, hoveredDensity: Double?) {
+    init?(from selected: CGRect, to hovered: CGRect, selectedDensity: Double?, hoveredDensity: Double?, displayDensity: Double? = nil) {
         guard !selected.isEmpty, !hovered.isEmpty else { return nil }
-        // Local Compose densities can differ. A shared gap has a single dp value only if they agree.
-        density = selectedDensity.flatMap { $0.isFinite && $0 > 0 && $0 == hoveredDensity ? $0 : nil }
+        density = [selectedDensity, hoveredDensity, displayDensity].compactMap { $0 }.first { $0.isFinite && $0 > 0 }
 
         coincidentCenter = selected == hovered ? CGPoint(x: selected.midX, y: selected.midY) : nil
         let x = Self.gap(selected.minX...selected.maxX, hovered.minX...hovered.maxX)

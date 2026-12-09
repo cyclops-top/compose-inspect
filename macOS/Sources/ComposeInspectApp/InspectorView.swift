@@ -44,7 +44,15 @@ struct InspectorView: View {
                         .id(store.selectedKey).id(tools.androidProjectPath)
                 }
                 .padding(.horizontal, 12).padding(.top, 10)
-                let tabs: [Tab] = store.geometrySnapshot ? [.basic, .location] : Tab.allCases
+                let details = store.capturedDetails
+                let tabs = Tab.allCases.filter { item in
+                    switch item {
+                    case .basic, .location: true
+                    case .state: !details.isDisjoint(with: [.interactions, .viewport, .parameters])
+                    case .style: !details.isDisjoint(with: [.styles, .parameters])
+                    case .parameters: !details.isEmpty
+                    }
+                }
                 let tab = tabs.contains(selectedTab) ? selectedTab : .basic
                 Picker("组件属性分组", selection: Binding(get: { tab }, set: { selectedTab = $0 })) {
                     ForEach(tabs, id: \.self) { tab in
@@ -76,7 +84,7 @@ struct InspectorView: View {
                                 }.disabled(store.isCapturing)
                                 Divider()
                             }
-                            if LazyViewport.componentNames.contains(node.shortName) { viewportSection(node) }
+                            if details.contains(.viewport), LazyViewport.componentNames.contains(node.shortName) { viewportSection(node) }
                             let fields = node.observableFields
                             if fields.isEmpty { Text("本次采集没有标量字段").foregroundStyle(.secondary) }
                             ForEach(fields) { field in
@@ -94,7 +102,7 @@ struct InspectorView: View {
                                     }
                                 }
                             }
-                            if node.kind == "ComposeNode", !fields.contains(where: { $0.group == .mergedSemantics }) {
+                            if details.contains(.interactions), node.kind == "ComposeNode", !fields.contains(where: { $0.group == .mergedSemantics }) {
                                 let reason = node.parameters.first { $0.name == "合并语义采集限制" || $0.name == "交互采集限制" }
                                 Text(reason.map { "\($0.name) · \($0.value)" } ?? "未取得此组件独立的合并语义节点")
                                     .font(.caption).foregroundStyle(.secondary)

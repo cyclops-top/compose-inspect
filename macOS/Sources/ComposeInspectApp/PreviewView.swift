@@ -43,7 +43,7 @@ struct PreviewView: View {
                     .labelStyle(.iconOnly)
                     .toggleStyle(.button)
                     .fixedSize()
-                    .help("跳过重复选框：父子选框重合时只选最内层")
+                    .help("父子选框重合时只选最外层")
                 }
                 Spacer()
             }.padding(.horizontal, 10).padding(.vertical, 6)
@@ -373,7 +373,8 @@ struct PreviewView: View {
         guard commandHeld, let hovered, let selected = store.highlightedNode, selected.id != hovered.id,
               store.isInVisibleWindow(selected.id), store.isInVisibleWindow(hovered.id) else { return nil }
         return ComponentMeasurement(from: selected.bounds, to: hovered.bounds,
-                                    selectedDensity: selected.style?.density, hoveredDensity: hovered.style?.density)
+                                    selectedDensity: selected.style?.density, hoveredDensity: hovered.style?.density,
+                                    displayDensity: store.snapshot.captureMetadata?.displayDensity)
     }
 
     static func clampedPan(_ proposed: CGSize, imageSize: CGSize, canvasSize: CGSize, zoom: CGFloat) -> CGSize {

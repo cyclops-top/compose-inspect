@@ -102,9 +102,15 @@ final class WorkspaceStore {
         }
     }
     var geometrySnapshot: Bool { snapshot.document?.root["sdkCapture"]?["geometryOnly"]?.boolean == true }
-    var filterClickable: Bool { onlyClickableNodes && !geometrySnapshot }
-    var componentDetails: Bool {
-        didSet { filterDefaults.set(componentDetails, forKey: "captureComponentDetails") }
+    var capturedDetails: Set<CaptureDetail> {
+        if let selection = snapshot.document?.root["sdkCapture"]?["detailSelection"]?.array {
+            return Set(selection.compactMap { $0.string.flatMap(CaptureDetail.init(rawValue:)) })
+        }
+        return geometrySnapshot ? [] : Set(CaptureDetail.allCases)
+    }
+    var filterClickable: Bool { onlyClickableNodes && capturedDetails.contains(.interactions) }
+    var captureDetails: Set<CaptureDetail> {
+        didSet { filterDefaults.set(captureDetails.map(\.rawValue), forKey: "captureDetailSelection") }
     }
     var onlySourceNodes: Bool {
         didSet {
@@ -182,6 +188,24 @@ final class WorkspaceStore {
         if image == nil { pickingColor = false }
     }
     @ObservationIgnored private var imageHitCycle = ImageHitCycle()
+    var restartRequest: CollectorRestartRequired?
+    private(set) var restartingApp = false
+
+    func restartApp(_ request: CollectorRestartRequired, settings: ToolchainSettings) async {
+        guard let serial = request.serial, !restartingApp, !isCapturing else { return }
+        restartingApp = true
+        defer { restartingApp = false }
+        notice = "正在重新启动 \(request.package)…"
+        do {
+            let client = InspectorClient(tools: try settings.resolvedTools())
+            try await client.restartApp(serial: serial, package: request.package)
+            notice = "已重新启动 \(request.package)，可以重新抓取。"
+        } catch {
+            notice = "重新启动失败"
+            errorMessage = error.localizedDescription
+        }
+    }
+
     var errorMessage: String?
     var notice = "等待获取界面"
     private var screenImage: NSImage?
@@ -198,7 +222,11 @@ final class WorkspaceStore {
 
     init(filterDefaults: UserDefaults = .standard) {
         self.filterDefaults = filterDefaults
-        componentDetails = filterDefaults.bool(forKey: "captureComponentDetails")
+        if let stored = filterDefaults.stringArray(forKey: "captureDetailSelection") {
+            captureDetails = Set(stored.compactMap(CaptureDetail.init(rawValue:)))
+        } else {
+            captureDetails = filterDefaults.bool(forKey: "captureComponentDetails") ? Set(CaptureDetail.allCases) : []
+        }
         onlySourceNodes = filterDefaults.bool(forKey: "onlySourceNodes")
         let configuration = filterDefaults.data(forKey: "tree.filterConfiguration.v1")
             .flatMap { try? JSONDecoder().decode(NodeFilterConfiguration.self, from: $0) } ?? .defaults
@@ -328,7 +356,17 @@ final class WorkspaceStore {
 
     func visibleCandidates(at point: CGPoint, mapper: CoordinateMapper) -> [InspectorNode] {
         let hits = mapper.candidates(at: point, in: presentationIndex, imageSize: snapshot.pixelSize, geometryIndex: snapshotIndex)
-        return hiddenWindowIDs.isEmpty ? hits : hits.filter { isInVisibleWindow($0.id) }
+        let visible = hiddenWindowIDs.isEmpty ? hits : hits.filter { isInVisibleWindow($0.id) }
+        guard skipsDuplicateHitBounds else { return visible }
+        let hitIDs = Set(visible.map(\.id))
+        return visible.filter { hit in
+            var parent = presentationIndex.parentIDs[hit.id]
+            while let id = parent {
+                if hitIDs.contains(id), presentationIndex.byID[id]?.bounds == hit.bounds { return false }
+                parent = presentationIndex.parentIDs[id]
+            }
+            return true
+        }
     }
 
     func selectImage(at point: CGPoint, mapper: CoordinateMapper) {
@@ -338,18 +376,7 @@ final class WorkspaceStore {
             return
         }
         guard selectionEnabled else { return }
-        let hits = visibleCandidates(at: point, mapper: mapper)
-        var redundant = Set<String>()
-        if skipsDuplicateHitBounds {
-            for hit in hits {
-                var parent = presentationIndex.parentIDs[hit.id]
-                while let id = parent {
-                    if presentationIndex.byID[id]?.bounds == hit.bounds { redundant.insert(id) }
-                    parent = presentationIndex.parentIDs[id]
-                }
-            }
-        }
-        let candidates = hits.map(\.id).filter { !redundant.contains($0) }
+        let candidates = visibleCandidates(at: point, mapper: mapper).map(\.id)
         var cycle = imageHitCycle
         guard let next = cycle.next(in: candidates, selected: selectedNodeID, at: point) else {
             imageHitCycle = cycle; hitCandidates = []; return
@@ -453,7 +480,7 @@ final class WorkspaceStore {
     private var verificationTask: Task<Void, Never>?
 
     func verifyClick(expected: String, settings: ToolchainSettings) async {
-        guard !isCapturing, !deviceSession.resolvingCaptureTarget,
+        guard !isCapturing, !restartingApp, !deviceSession.resolvingCaptureTarget,
               !expected.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
               let node = selectedNode, node.isClickable, let device = deviceSession.selectedDevice else { return }
         isCapturing = true
@@ -479,10 +506,11 @@ final class WorkspaceStore {
                     }
                 }
                 let filtered = baseline.document?.root["sdkCapture"]
+                let verificationDetails = capturedDetails
                 @MainActor func readSnapshot() async throws -> CapturedSnapshot {
                     try checkTarget()
                     return try await sdk.capture(serial: original.serial, package: original.package, deviceName: device.model,
-                                                 componentDetails: true, onlySourceNodes: filtered?["onlySourceNodes"]?.boolean == true)
+                                                 onlySourceNodes: filtered?["onlySourceNodes"]?.boolean == true, details: verificationDetails)
                 }
                 let before = try await readSnapshot().snapshot
                 let index = InspectorSnapshotIndex(before)
@@ -538,6 +566,7 @@ final class WorkspaceStore {
                 verificationResult = (satisfied ? "验证通过 · " : "") + phase + " · 已获取结果快照"
                 notice = "单次点击验证完成"
             } catch {
+                if !Task.isCancelled { restartRequest = error as? CollectorRestartRequired }
                 let prior = verificationResult
                 let reason = expired ? "20 秒预算已用尽" : (Task.isCancelled ? "已停止" : error.localizedDescription)
                 verificationResult = (expired ? (prior ?? phase) : phase) + " · " + reason
@@ -572,7 +601,7 @@ final class WorkspaceStore {
     }
 
     func capture(settings: ToolchainSettings) async {
-        guard !isCapturing, !deviceSession.resolvingCaptureTarget else { return }
+        guard !isCapturing, !restartingApp, !deviceSession.resolvingCaptureTarget else { return }
         isCapturing = true
         defer { isCapturing = false; captureTask = nil }
         verificationResult = nil
@@ -581,7 +610,7 @@ final class WorkspaceStore {
             try Task.checkCancellation()
             try await deviceSession.prepareCaptureTarget(settings: settings)
             try Task.checkCancellation()
-            let captured = try await deviceSession.capture(settings: settings, componentDetails: componentDetails, onlySourceNodes: onlySourceNodes)
+            let captured = try await deviceSession.capture(settings: settings, details: captureDetails, onlySourceNodes: onlySourceNodes)
             try Task.checkCancellation()
             let source = captured.snapshot
             guard source.captureMetadata?.serial == deviceSession.selectedSerial,
@@ -597,6 +626,9 @@ final class WorkspaceStore {
         } catch {
             if task.isCancelled || error is CancellationError {
                 notice = "已停止获取界面。"
+            } else if let request = error as? CollectorRestartRequired {
+                restartRequest = request
+                notice = "目标应用需要重新启动"
             } else {
                 notice = "获取界面失败"
                 errorMessage = error.localizedDescription
