@@ -4,6 +4,7 @@ import Observation
 
 @MainActor @Observable
 final class WorkspaceStore {
+    var annotatingScreenshot = false
     private(set) var snapshot: InspectorSnapshot
     private var captureRevision = UUID()
     @ObservationIgnored private var captureTask: Task<Void, Error>?
