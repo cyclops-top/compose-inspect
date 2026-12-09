@@ -105,38 +105,41 @@ struct ScreenshotAnnotationView: View {
                 }.disabled(annotation.serial == nil)
                 if annotation.busy { ProgressView().controlSize(.small) }
                 Spacer()
-                Button("导出图文…") { annotation.export() }.disabled(annotation.region == nil)
-            }.disabled(annotation.busy)
-            if let image = annotation.image {
-                GeometryReader { proxy in
-                    let scale = min(proxy.size.width / CGFloat(image.width), proxy.size.height / CGFloat(image.height))
-                    let size = CGSize(width: CGFloat(image.width)*scale, height: CGFloat(image.height)*scale)
-                    Image(decorative: image, scale: 1)
-                        .resizable().frame(width: size.width, height: size.height)
-                        .overlay(alignment: .topLeading) {
-                            if let box = drag ?? annotation.region?.applying(CGAffineTransform(scaleX: scale, y: scale)) {
-                                Rectangle().strokeBorder(.red, lineWidth: 2)
-                                    .frame(width: box.width, height: box.height)
-                                    .offset(x: box.minX, y: box.minY)
-                            }
-                        }
-                        .contentShape(Rectangle())
-                        .gesture(DragGesture(minimumDistance: 2)
-                            .updating($drag) { value, state, _ in state = box(value, size) }
-                            .onEnded { value in
-                                let rect = box(value, size)
-                                if rect.width >= 2 && rect.height >= 2 {
-                                    annotation.region = rect.applying(CGAffineTransform(scaleX: 1/scale, y: 1/scale)).integral
-                                        .intersection(CGRect(x: 0, y: 0, width: image.width, height: image.height))
-                                }
-                            })
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-                }
-                TextField("问题描述", text: $annotation.note, axis: .vertical)
-                    .textFieldStyle(.roundedBorder).lineLimit(2...5)
-                Text("在截图上拖动框选，重新拖动可替换选区。").foregroundStyle(.secondary)
-            } else {
-                ContentUnavailableView("截取设备屏幕后拖动框选", systemImage: "viewfinder")
+            }
+            .disabled(annotation.busy)
+            Divider()
+            HStack(alignment: .top, spacing: 16) {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 8).fill(Color(nsColor: .underPageBackgroundColor))
+                    if let image = annotation.image {
+                        canvas(image).padding(10)
+                    } else {
+                        ContentUnavailableView("尚未截图", systemImage: "viewfinder",
+                                               description: Text("选择设备，点击「截取屏幕」。"))
+                    }
+                }.frame(maxWidth: .infinity, maxHeight: .infinity)
+                VStack(alignment: .leading, spacing: 12) {
+                    Text("标注区域").font(.headline)
+                    if let box = annotation.region {
+                        Text("\(Int(box.width)) × \(Int(box.height)) px").monospacedDigit()
+                    } else {
+                        Text("在截图上拖动以选中区域。").foregroundStyle(.secondary)
+                    }
+                    Divider()
+                    Text("问题描述").font(.headline)
+                    TextEditor(text: $annotation.note)
+                        .font(.body)
+                        .padding(5)
+                        .frame(height: 150)
+                        .background(Color(nsColor: .textBackgroundColor))
+                        .clipShape(RoundedRectangle(cornerRadius: 6))
+                        .overlay { RoundedRectangle(cornerRadius: 6).strokeBorder(.secondary.opacity(0.35)) }
+                        .disabled(annotation.image == nil)
+                    Button("导出图文…") { annotation.export() }
+                        .buttonStyle(.borderedProminent)
+                        .disabled(annotation.region == nil || annotation.busy)
+                    Spacer()
+                }.frame(width: 230, alignment: .leading)
             }
         }.padding()
         .task { await tools.loadEnvironmentIfNeeded(); await annotation.refresh(tools) }
@@ -146,6 +149,33 @@ struct ScreenshotAnnotationView: View {
         .alert("无法完成操作", isPresented: Binding(get: { annotation.error != nil }, set: { if !$0 { annotation.error = nil } })) {
             Button("好") { annotation.error = nil }
         } message: { Text(annotation.error ?? "") }
+    }
+
+    private func canvas(_ image: CGImage) -> some View {
+        GeometryReader { proxy in
+            let scale = min(proxy.size.width / CGFloat(image.width), proxy.size.height / CGFloat(image.height))
+            let size = CGSize(width: CGFloat(image.width)*scale, height: CGFloat(image.height)*scale)
+            Image(decorative: image, scale: 1)
+                .resizable().frame(width: size.width, height: size.height)
+                .overlay(alignment: .topLeading) {
+                    if let box = drag ?? annotation.region?.applying(CGAffineTransform(scaleX: scale, y: scale)) {
+                        Rectangle().strokeBorder(.red, lineWidth: 2)
+                            .frame(width: box.width, height: box.height)
+                            .offset(x: box.minX, y: box.minY)
+                    }
+                }
+                .contentShape(Rectangle())
+                .gesture(DragGesture(minimumDistance: 2)
+                    .updating($drag) { value, state, _ in state = box(value, size) }
+                    .onEnded { value in
+                        let rect = box(value, size)
+                        if rect.width >= 2 && rect.height >= 2 {
+                            annotation.region = rect.applying(CGAffineTransform(scaleX: 1/scale, y: 1/scale)).integral
+                                .intersection(CGRect(x: 0, y: 0, width: image.width, height: image.height))
+                        }
+                    })
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
     }
 
     private func box(_ value: DragGesture.Value, _ size: CGSize) -> CGRect {
