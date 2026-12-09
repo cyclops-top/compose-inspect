@@ -5,16 +5,12 @@ import ComposeInspectCore
 struct WorkspaceView: View {
     @Bindable var store: WorkspaceStore
     @Environment(ToolchainSettings.self) private var tools
-    @State private var annotation = ScreenshotAnnotation()
     @State private var showingCaptureMethod = false
 
     @State private var showingCaptureFilters = false
 
     var body: some View {
         VStack(spacing: 0) {
-            if store.annotatingScreenshot {
-                ScreenshotAnnotationView(annotation: annotation)
-            } else {
             PersistentSplitView(name: "workspace", horizontal: false, flexiblePane: 0, spaced: true, panes: [
                 .init(minimum: 260) {
                     PersistentSplitView(name: "inspection", horizontal: true, flexiblePane: 1, spaced: true, panes: [
@@ -29,19 +25,10 @@ struct WorkspaceView: View {
             .padding(.vertical, 4)
             .background(Color(nsColor: .workspaceSurround))
             statusBar
-            }
         }
         .frame(minWidth: 940, minHeight: 670)
         .background(AppStyle.background)
         .toolbar {
-            ToolbarItem(placement: .navigation) {
-                Picker("模式", selection: $store.annotatingScreenshot) {
-                    Text("组件检查").tag(false)
-                    Text("截图标注").tag(true)
-                }.pickerStyle(.segmented)
-                    .disabled(store.isCapturing || annotation.busy)
-            }
-            if !store.annotatingScreenshot {
             ToolbarItem(placement: .navigation) {
                 HStack(spacing: 14) {
                     Menu {
@@ -124,7 +111,6 @@ struct WorkspaceView: View {
                 .buttonStyle(.bordered)
                 .buttonBorderShape(.roundedRectangle(radius: 7))
                 .controlSize(.regular)
-            }
             }
         }
         .alert("无法完成操作", isPresented: Binding(get: { store.errorMessage != nil }, set: { if !$0 { store.errorMessage = nil } })) {

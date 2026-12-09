@@ -60,7 +60,6 @@ struct ComposeInspectApp: App {
                     .disabled(toolchain.androidProjectPath.isEmpty)
             }
             CommandMenu("检查") {
-                if !store.annotatingScreenshot {
                 Button(store.pickingColor ? "退出取色" : "取消选择") { store.handleEscape() }
                     .keyboardShortcut(.escape, modifiers: []).disabled(!store.pickingColor && store.selectedNodeID == nil)
                 Divider()
@@ -79,7 +78,6 @@ struct ComposeInspectApp: App {
                 Divider()
                 Button("复制全部问题") { store.copyAllIssues() }
                     .keyboardShortcut("c", modifiers: [.command, .shift]).disabled(store.issues.isEmpty)
-                }
             }
         }
         Settings {
@@ -108,7 +106,7 @@ struct ComposeInspectApp: App {
                       event.modifierFlags.intersection([.command, .control, .option, .shift]).isEmpty,
                       let window = event.window, window == NSApp.keyWindow,
                       window.title == "CompScope", window.attachedSheet == nil,
-                      let store = self?.store, !store.annotatingScreenshot, store.pickingColor || store.selectedNodeID != nil else { return false }
+                      let store = self?.store, store.pickingColor || store.selectedNodeID != nil else { return false }
                 // Let the input method dismiss its composition before clearing selection.
                 if let editor = window.firstResponder as? NSTextView, editor.hasMarkedText() { return false }
                 if !event.isARepeat { store.handleEscape() }
