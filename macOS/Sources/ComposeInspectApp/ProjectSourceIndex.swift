@@ -108,7 +108,17 @@ private final class SourceWatcher: @unchecked Sendable {
         init(_ owner: SourceWatcher) { self.owner = owner }
     }
 
-    func start() -> Bool {
+    // Creating an FSEvent stream can wait for macOS file access. Serialize its
+    // entire lifecycle on the same queue as the callbacks, away from the UI.
+    func start(onFailure: @escaping @Sendable () -> Void) {
+        queue.async {
+            guard self.startStream() else { onFailure(); return }
+            self.catalog.refresh(self.root.path, root: self.root, subtree: true)
+            self.publish(self.catalog)
+        }
+    }
+
+    private func startStream() -> Bool {
         let callback = Context(self)
         defer { withExtendedLifetime(callback) {} }
         var context = FSEventStreamContext(version: 0, info: Unmanaged.passUnretained(callback).toOpaque(),
@@ -139,15 +149,15 @@ private final class SourceWatcher: @unchecked Sendable {
               FSEventStreamCreateFlags(flags)) else { return false }
         self.stream = stream
         FSEventStreamSetDispatchQueue(stream, queue)
-        guard FSEventStreamStart(stream) else { stop(); return false }
-        queue.async {
-            self.catalog.refresh(self.root.path, root: self.root, subtree: true)
-            self.publish(self.catalog)
-        }
+        guard FSEventStreamStart(stream) else { stopStream(); return false }
         return true
     }
 
     func stop() {
+        queue.async { self.stopStream() }
+    }
+
+    private func stopStream() {
         guard let stream else { return }
         FSEventStreamStop(stream)
         FSEventStreamInvalidate(stream)
@@ -191,7 +201,13 @@ final class ProjectSourceIndex {
             }
         }
         self.watcher = watcher
-        status = watcher.start() ? "正在建立工程源码索引…" : "无法监听工程源码目录"
+        status = "正在建立工程源码索引…"
+        watcher.start { [weak self] in
+            DispatchQueue.main.async {
+                guard let self, self.generation == revision else { return }
+                self.status = "无法监听工程源码目录"
+            }
+        }
     }
 
     func matches(_ source: SourceAnchor) -> [String] {
