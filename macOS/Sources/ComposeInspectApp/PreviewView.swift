@@ -266,7 +266,7 @@ struct PreviewView: View {
                 } else if !store.hiddenWindowIDs.isEmpty {
                     Text("所有图层均已隐藏").foregroundStyle(.secondary)
                 } else {
-                    EmptyState(icon: "camera", title: "尚未获取界面", subtitle: "选择设备，待页面稳定后点击右上角相机。")
+                    EmptyState(icon: "camera", title: "尚未获取界面", subtitle: "选择设备，待页面稳定后点击工具栏中的“抓取界面”。")
                 }
             }
             .contentShape(Rectangle())
@@ -335,7 +335,7 @@ struct PreviewView: View {
         .background(AppStyle.canvas)
         .allowsHitTesting(!store.isCapturing)
         .overlay(alignment: .bottom) {
-            floatingTools.padding(12)
+            if store.image != nil { floatingTools.padding(12) }
         }
         .overlay(alignment: .top) {
             if pickingColor, let copiedColor {
