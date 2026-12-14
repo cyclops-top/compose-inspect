@@ -336,6 +336,7 @@ final class WorkspaceStore {
         // Commit IME text to the old component, then retire its editor before switching.
         NSApp.keyWindow?.makeFirstResponder(nil)
         issueEditRevision &+= 1
+        copiedTarget = nil
         selectedNodeID = nodeID
         if let root = snapshotIndex.rootIDs[nodeID], hiddenWindowIDs.contains(root) { setWindow(root, visible: true) }
         for node in presentationIndex.path(to: nodeID).dropLast() { expandedNodes.insert(node.id) }
@@ -449,17 +450,37 @@ final class WorkspaceStore {
         clearedIssues = nil
     }
 
+    enum CopyTarget { case current, all }
+    private(set) var copiedTarget: CopyTarget?
+    @ObservationIgnored private var feedbackTask: Task<Void, Never>?
+
     func copyCurrentLocator(to pasteboard: NSPasteboard = .general) {
-        NSApp.keyWindow?.makeFirstResponder(nil)
-        let text = currentText
-        guard !text.isEmpty else { return }
-        pasteboard.clearContents()
-        if pasteboard.setString(text, forType: .string) { notice = "已复制当前组件的 AI 定位信息" }
+        finishEditing()
+        if copy(currentText, successNotice: "已复制当前组件的 AI 定位信息", to: pasteboard) {
+            confirmCopy(.current)
+        }
     }
 
-    func copyAllIssues() {
-        NSApp.keyWindow?.makeFirstResponder(nil)
-        if let text = batchText { _ = copy(text, successNotice: "已复制全部 \(issues.count) 条问题") }
+    func copyAllIssues(to pasteboard: NSPasteboard = .general) {
+        finishEditing()
+        if let text = batchText, copy(text, successNotice: "已复制全部 \(issues.count) 条问题", to: pasteboard) {
+            confirmCopy(.all)
+        }
+    }
+
+    private func finishEditing() {
+        if let window = NSApp.keyWindow, window.firstResponder is NSTextView {
+            window.makeFirstResponder(nil)
+        }
+    }
+
+    private func confirmCopy(_ target: CopyTarget) {
+        feedbackTask?.cancel()
+        copiedTarget = target
+        feedbackTask = Task { [weak self] in
+            do { try await Task.sleep(for: .seconds(1.2)) } catch { return }
+            self?.copiedTarget = nil
+        }
     }
 
     func copy(_ text: String) {
@@ -603,6 +624,21 @@ final class WorkspaceStore {
         verificationTask?.cancel()
         captureTask?.cancel()
         notice = "已停止获取界面。"
+    }
+
+    var canCapture: Bool {
+        !restartingApp && deviceSession.selectedDevice?.online == true && !deviceSession.resolvingCaptureTarget &&
+            (deviceSession.automaticallySelectForeground || !deviceSession.packageName.isEmpty)
+    }
+
+    var confirmingCapture = false
+
+    func requestCapture(settings: ToolchainSettings) {
+        if isCapturing { stopCapture(); return }
+        guard canCapture else { return }
+        finishEditing()
+        guard issues.isEmpty else { confirmingCapture = true; return }
+        Task { await capture(settings: settings) }
     }
 
     func capture(settings: ToolchainSettings) async {

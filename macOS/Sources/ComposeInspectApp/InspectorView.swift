@@ -130,11 +130,11 @@ struct InspectorView: View {
                         .background(AppStyle.sidebar).overlay(alignment: .top) { Divider() }
                 }
                 Divider()
-                IssueEditor(store: store).frame(height: 136)
+                IssueEditor(store: store).frame(height: 166)
             } else {
                 EmptyState(icon: "cursorarrow", title: "未选中组件", subtitle: "点击截图或左侧组件树，查看组件边界和源码位置。")
             }
-        }.background(AppStyle.background)
+        }
     }
 
     @ViewBuilder

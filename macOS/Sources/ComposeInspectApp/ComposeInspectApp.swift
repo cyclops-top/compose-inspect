@@ -31,7 +31,7 @@ struct ComposeInspectApp: App {
         }
         .defaultSize(width: 1080, height: 780)
         .windowStyle(.hiddenTitleBar)
-        .windowToolbarStyle(.unifiedCompact)
+        .windowToolbarStyle(.unified(showsTitle: false))
         .commands {
             CommandGroup(replacing: .appSettings) {
                 SettingsLink { Text("设置…") }.keyboardShortcut(",", modifiers: .command)
@@ -65,6 +65,9 @@ struct ComposeInspectApp: App {
                 Toggle("问题列表", isOn: $store.showsIssues).keyboardShortcut("3", modifiers: [.command, .option])
             }
             CommandMenu("检查") {
+                Button(store.isCapturing ? "停止抓取" : "抓取界面") { store.requestCapture(settings: toolchain) }
+                    .keyboardShortcut("r").disabled(!store.canCapture && !store.isCapturing)
+                Divider()
                 Button(store.pickingColor ? "退出取色" : "取消选择") { store.handleEscape() }
                     .keyboardShortcut(.escape, modifiers: []).disabled(!store.pickingColor && store.selectedNodeID == nil)
                 Divider()
@@ -93,7 +96,7 @@ struct ComposeInspectApp: App {
 
 @MainActor final class AppDelegate: NSObject, NSApplicationDelegate {
     weak var store: WorkspaceStore?
-    private var escapeMonitor: Any?
+    private var keyMonitor: Any?
     private var titleBarMonitor: Any?
     private var previousFrame: NSRect?
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -105,13 +108,20 @@ struct ComposeInspectApp: App {
             }
             return handled ? nil : event
         }
-        escapeMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+        keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
             let handled = MainActor.assumeIsolated {
-                guard event.keyCode == 53,
-                      event.modifierFlags.intersection([.command, .control, .option, .shift]).isEmpty,
-                      let window = event.window, window == NSApp.keyWindow,
+                guard let window = event.window, window == NSApp.keyWindow,
                       window.title == "CompScope", window.attachedSheet == nil,
-                      let store = self?.store, store.pickingColor || store.selectedNodeID != nil else { return false }
+                      let store = self?.store else { return false }
+                let modifiers = event.modifierFlags.intersection([.command, .control, .option, .shift])
+                if modifiers == .command, event.charactersIgnoringModifiers?.lowercased() == "c",
+                   store.selectedNodeID != nil, !store.pickingColor,
+                   Self.canCopyComponent(in: window) {
+                    if !event.isARepeat { store.copyCurrentLocator() }
+                    return true
+                }
+                guard event.keyCode == 53, modifiers.isEmpty,
+                      store.pickingColor || store.selectedNodeID != nil else { return false }
                 // Let the input method dismiss its composition before clearing selection.
                 if let editor = window.firstResponder as? NSTextView, editor.hasMarkedText() { return false }
                 if !event.isARepeat { store.handleEscape() }
@@ -120,6 +130,12 @@ struct ComposeInspectApp: App {
             return handled ? nil : event
         }
     }
+    // Canvas selections resign first responder. Leave text and other controls
+    // on AppKit’s standard Copy path, including the selectable locator preview.
+    static func canCopyComponent(in window: NSWindow) -> Bool {
+        window.firstResponder === window || window.firstResponder is NSOutlineView
+    }
+
     func handleTitleBarDoubleClick(_ event: NSEvent) -> Bool {
         guard event.clickCount == 2, let window = event.window, window.title == "CompScope",
               window.attachedSheet == nil, !window.styleMask.contains(.fullScreen),
@@ -151,7 +167,7 @@ struct ComposeInspectApp: App {
 
     func applicationWillTerminate(_ notification: Notification) {
         if let titleBarMonitor { NSEvent.removeMonitor(titleBarMonitor) }
-        if let escapeMonitor { NSEvent.removeMonitor(escapeMonitor) }
+        if let keyMonitor { NSEvent.removeMonitor(keyMonitor) }
         NSApp.keyWindow?.makeFirstResponder(nil)
     }
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }

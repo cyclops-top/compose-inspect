@@ -488,6 +488,55 @@ final class CurrentSessionTests: XCTestCase {
         XCTAssertNotNil(store.presentationIndex.byID["login"])
     }
 
+    @MainActor func testCaptureRequestPreservesIssuesUntilConfirmed() async throws {
+        _ = NSApplication.shared
+        let store = WorkspaceStore()
+        try await store.applyCapture(captured())
+        store.deviceSession.devices = ADBDevice.parse("test device model:Test")
+        store.deviceSession.selectedSerial = "test"
+        store.select("login")
+        store.edit("调整间距", for: try XCTUnwrap(store.selectedKey), revision: store.issueEditRevision)
+        store.requestCapture(settings: ToolchainSettings())
+        XCTAssertTrue(store.confirmingCapture)
+        XCTAssertFalse(store.isCapturing)
+        XCTAssertEqual(store.issues.count, 1)
+        XCTAssertEqual(store.description, "调整间距")
+    }
+
+    @MainActor func testCopyAllFromInspectorWithoutOpeningDrawer() async throws {
+        _ = NSApplication.shared
+        let store = WorkspaceStore()
+        try await store.applyCapture(captured())
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
+        for id in ["login", "screen"] {
+            store.select(id)
+            store.edit("调整 " + id, for: try XCTUnwrap(store.selectedKey), revision: store.issueEditRevision)
+        }
+        store.copyAllIssues(to: board)
+        let text = try XCTUnwrap(board.string(forType: .string))
+        XCTAssertTrue(text.contains("调整 login"))
+        XCTAssertTrue(text.contains("调整 screen"))
+        XCTAssertFalse(store.showsIssues)
+        XCTAssertEqual(store.copiedTarget, .all)
+    }
+
+    @MainActor func testComponentCopyRespectsTextFocus() {
+        _ = NSApplication.shared
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 500, height: 300),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        let editor = NSTextView()
+        let outline = NSOutlineView()
+        window.contentView?.addSubview(editor)
+        window.contentView?.addSubview(outline)
+        window.makeFirstResponder(editor)
+        XCTAssertFalse(AppDelegate.canCopyComponent(in: window))
+        window.makeFirstResponder(outline)
+        XCTAssertTrue(AppDelegate.canCopyComponent(in: window))
+        window.makeFirstResponder(nil)
+        XCTAssertTrue(AppDelegate.canCopyComponent(in: window))
+    }
+
     @MainActor func testCopyWithoutDescriptionIncludesSelectedParametersAndCreatesNoIssue() async throws {
         _ = NSApplication.shared
         let store = WorkspaceStore()

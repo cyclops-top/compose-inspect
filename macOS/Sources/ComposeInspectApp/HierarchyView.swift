@@ -25,7 +25,7 @@ struct HierarchyView: View {
             } else {
                 componentTree
             }
-        }.workspaceGlass(radius: 16)
+        }.workspaceSidebar()
             .sheet(isPresented: $showingFilterConfiguration) { NodeFilterSettingsView(store: store) }
     }
 

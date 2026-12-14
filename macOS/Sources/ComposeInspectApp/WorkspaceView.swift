@@ -16,7 +16,7 @@ struct WorkspaceView: View {
                     PersistentSplitView(name: "inspection", horizontal: true, flexiblePane: 1, spaced: true, panes: [
                         .init(minimum: 180, preferred: 280, collapsed: !store.showsHierarchy) { HierarchyView(store: store) },
                         .init(minimum: 260) { PreviewView(store: store).workspacePanel() },
-                        .init(minimum: 255, preferred: 320, collapsed: !store.showsInspector) { InspectorView(store: store).workspacePanel() }
+                        .init(minimum: 255, preferred: 320, collapsed: !store.showsInspector) { InspectorView(store: store).workspaceSidebar() }
                     ])
                 },
                 .init(minimum: 170, preferred: 210, collapsed: !store.showsIssues) { IssuesWorkspaceView(store: store) }
@@ -30,71 +30,75 @@ struct WorkspaceView: View {
         .background(AppStyle.background)
         .toolbar {
             ToolbarItem(placement: .navigation) {
-                HStack(spacing: 9) {
-                    Button { store.showsHierarchy.toggle() } label: { Image(systemName: "sidebar.left") }
-                        .help("显示或隐藏组件树").accessibilityLabel("组件树")
+                HStack(spacing: 8) {
+                    HStack(spacing: 10) {
+                        Button { store.showsHierarchy.toggle() } label: { Image(systemName: "sidebar.left") }
+                            .help("显示或隐藏组件树").accessibilityLabel("组件树")
 
-                    Menu {
-                        Button("刷新设备") { refreshDevices() }
-                        Divider()
-                        ForEach(store.deviceSession.devices) { device in
-                            Button("\(device.model) · \(device.serial)\(device.online ? "" : " · " + device.state)") {
+                        Menu {
+                            Button("刷新设备") { refreshDevices() }
+                            Divider()
+                            ForEach(store.deviceSession.devices) { device in
+                                Button("\(device.model) · \(device.serial)\(device.online ? "" : " · " + device.state)") {
+                                    Task {
+                                        do { try await store.deviceSession.selectDevice(device.serial, settings: tools) }
+                                        catch { store.errorMessage = error.localizedDescription }
+                                    }
+                                }.disabled(!device.online)
+                            }
+                        } label: { HStack(spacing: 5) { Image(systemName: "iphone"); Text(store.deviceSession.selectedDevice?.model ?? "选择设备").lineLimit(1).frame(maxWidth: 116) } }
+                        .disabled(store.isCapturing || store.deviceSession.resolvingCaptureTarget)
+                        .help("使用设置中的 ADB 查找设备，离线与未授权设备不可抓取")
+                        Menu {
+                            Toggle("截图前自动获取前台应用", isOn: Binding(
+                                get: { store.deviceSession.automaticallySelectForeground },
+                                set: { store.deviceSession.automaticallySelectForeground = $0 }
+                            ))
+                            Divider()
+                            Button("选择或输入应用包名…") { store.deviceSession.showApplications = true }
+                                .disabled(store.deviceSession.automaticallySelectForeground)
+                            Button("定位前台应用（刷新列表）") {
                                 Task {
-                                    do { try await store.deviceSession.selectDevice(device.serial, settings: tools) }
+                                    do { try await store.deviceSession.refreshPackages(settings: tools, selectForeground: true) }
                                     catch { store.errorMessage = error.localizedDescription }
                                 }
-                            }.disabled(!device.online)
-                        }
-                    } label: { HStack(spacing: 5) { Image(systemName: "iphone"); Text(store.deviceSession.selectedDevice?.model ?? "选择设备") } }
-                    .disabled(store.isCapturing || store.deviceSession.resolvingCaptureTarget)
-                    .help("使用设置中的 ADB 查找设备，离线与未授权设备不可抓取")
-                    Menu {
-                        Toggle("截图前自动获取前台应用", isOn: Binding(
-                            get: { store.deviceSession.automaticallySelectForeground },
-                            set: { store.deviceSession.automaticallySelectForeground = $0 }
-                        ))
-                        Divider()
-                        Button("选择或输入应用包名…") { store.deviceSession.showApplications = true }
-                            .disabled(store.deviceSession.automaticallySelectForeground)
-                        Button("定位前台应用（刷新列表）") {
-                            Task {
-                                do { try await store.deviceSession.refreshPackages(settings: tools, selectForeground: true) }
-                                catch { store.errorMessage = error.localizedDescription }
-                            }
-                        }.disabled(store.deviceSession.automaticallySelectForeground)
-                        .help("按前台 Activity 定位主应用；其他应用的悬浮窗请通过应用列表手动选择。")
-                    } label: { HStack(spacing: 5) { Image(systemName: "app"); Text(store.deviceSession.automaticallySelectForeground ? "自动前台" : (store.deviceSession.packageName.isEmpty ? "选择应用" : store.deviceSession.packageName)).lineLimit(1).truncationMode(.middle).frame(maxWidth: 155) } }
-                    .disabled(store.isCapturing || store.deviceSession.resolvingCaptureTarget)
-                    Button {
-                        if store.isCapturing { store.stopCapture() }
-                        else { Task { await store.capture(settings: tools) } }
-                    } label: {
-                        Label(store.isCapturing ? "停止抓取" : "抓取界面", systemImage: store.isCapturing ? "stop.fill" : "camera.fill")
-                            .labelStyle(.titleAndIcon)
-                    }.tint(store.isCapturing ? .red : .accentColor)
-                        .accessibilityLabel(store.isCapturing ? "停止获取界面" : "获取界面")
-                        .help(store.isCapturing ? "停止本次获取界面" : (store.issues.isEmpty ? "获取当前界面" : "抓取新界面并清空当前 \(store.issues.count) 条问题"))
-                        .disabled(!canCapture && !store.isCapturing)
-                    Button { showingCaptureFilters = true } label: {
-                        Label("抓取选项", systemImage: "slider.horizontal.3")
-                            .labelStyle(.iconOnly)
-                            .frame(width: 18, height: 18)
+                            }.disabled(store.deviceSession.automaticallySelectForeground)
+                            .help("按前台 Activity 定位主应用；其他应用的悬浮窗请通过应用列表手动选择。")
+                        } label: { HStack(spacing: 5) { Image(systemName: "app"); Text(store.deviceSession.automaticallySelectForeground ? "自动前台" : (store.deviceSession.packageName.isEmpty ? "选择应用" : store.deviceSession.packageName)).lineLimit(1).truncationMode(.middle).frame(maxWidth: 132) } }
+                        .disabled(store.isCapturing || store.deviceSession.resolvingCaptureTarget)
                     }
+                    .buttonStyle(.borderless)
+                    .menuStyle(.borderlessButton)
+                    .fixedSize()
+                    .commandSurface()
+
+                    CaptureControl(store: store)
+
+                    Button { showingCaptureFilters = true } label: {
+                        Image(systemName: "slider.horizontal.3")
+                            .frame(width: 30, height: 30)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("抓取选项")
                     .help("配置组件详情和节点筛选")
+                    .workspaceGlass(radius: 15)
                 }
-                .buttonStyle(.borderless)
-                .font(.callout)
             }
+            .withoutSharedChrome()
             ToolbarItem(placement: .principal) {
-                PreviewControls(store: store)
+                PreviewControls(store: store).commandSurface()
+            }
+            .withoutSharedChrome()
+            if #available(macOS 26, *) {
+                ToolbarSpacer(.flexible, placement: .primaryAction)
             }
             ToolbarItem(placement: .primaryAction) {
                 HStack(spacing: 12) {
                     Button { store.copyCurrentLocator() } label: {
-                        Label("复制定位", systemImage: "doc.on.doc")
+                        Label("复制定位", systemImage: store.copiedTarget == .current ? "checkmark" : "doc.on.doc")
                     }
                     .disabled(store.selectedNodeID == nil)
-                    .help("复制当前组件的 AI 定位信息（⌘⌥C）")
+                    .help("选中组件后按 ⌘C 复制定位，编辑文字时用 ⌘⌥C")
                     Button { store.showsIssues.toggle() } label: {
                         Label("问题 \(store.issues.count)", systemImage: store.showsIssues ? "text.bubble.fill" : "text.bubble")
                     }
@@ -103,7 +107,15 @@ struct WorkspaceView: View {
                         .help("显示或隐藏组件属性").accessibilityLabel("组件属性")
                 }
                 .buttonStyle(.borderless).labelStyle(.titleAndIcon)
+                .commandSurface()
             }
+            .withoutSharedChrome()
+        }
+        .alert("重新抓取会清空当前 \(store.issues.count) 条问题", isPresented: $store.confirmingCapture) {
+            Button("取消", role: .cancel) {}
+            Button("清空并抓取", role: .destructive) { Task { await store.capture(settings: tools) } }
+        } message: {
+            Text("如需保留问题，请先取消并复制全部问题。")
         }
         .alert("无法完成操作", isPresented: Binding(get: { store.errorMessage != nil }, set: { if !$0 { store.errorMessage = nil } })) {
             Button("好", role: .cancel) { store.errorMessage = nil }
@@ -130,11 +142,6 @@ struct WorkspaceView: View {
             do { try await store.deviceSession.refresh(settings: tools) }
             catch { store.notice = "设备发现失败：\(error.localizedDescription)" }
         }
-    }
-
-    private var canCapture: Bool {
-        !store.restartingApp && store.deviceSession.selectedDevice?.online == true && !store.deviceSession.resolvingCaptureTarget &&
-            (store.deviceSession.automaticallySelectForeground || !store.deviceSession.packageName.isEmpty)
     }
 
     private var statusBar: some View {
@@ -199,14 +206,53 @@ struct WorkspaceView: View {
     }
 }
 
+private extension ToolbarContent {
+    @ToolbarContentBuilder func withoutSharedChrome() -> some ToolbarContent {
+        if #available(macOS 26, *) {
+            self.sharedBackgroundVisibility(.hidden)
+        } else {
+            self
+        }
+    }
+}
+
+struct CaptureControl: View {
+    @Bindable var store: WorkspaceStore
+    @Environment(ToolchainSettings.self) private var tools
+
+    var body: some View {
+        Button { store.requestCapture(settings: tools) } label: {
+            Label(store.isCapturing ? "停止抓取" : "抓取界面", systemImage: store.isCapturing ? "stop.fill" : "camera.fill")
+                .labelStyle(.titleAndIcon).font(.body.weight(.semibold))
+                .padding(.horizontal, 14).frame(height: 32)
+        }
+        .captureStyle(tint: store.isCapturing ? .red : .accentColor)
+        .opacity(store.canCapture || store.isCapturing ? 1 : 0.5)
+        .disabled(!store.canCapture && !store.isCapturing)
+        .help(store.isCapturing ? "停止抓取（⌘R）" : "抓取当前界面（⌘R）")
+    }
+}
+
 private extension NSColor {
     static let workspaceSurround = NSColor(name: nil) { appearance in
-        let dark = appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
-        return NSColor(white: dark ? 0.24 : 0.89, alpha: 1)
+        appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua ? .underPageBackgroundColor : .windowBackgroundColor
     }
 }
 
 extension View {
+    @ViewBuilder fileprivate func captureStyle(tint: Color) -> some View {
+        if #available(macOS 26, *) {
+            self.buttonStyle(.plain).foregroundStyle(.white)
+                .glassEffect(.regular.tint(tint).interactive(), in: Capsule())
+        } else {
+            self.buttonStyle(.borderedProminent).buttonBorderShape(.capsule).tint(tint)
+        }
+    }
+
+    fileprivate func commandSurface() -> some View {
+        self.padding(.horizontal, 12).frame(height: 32).workspaceGlass(radius: 16)
+    }
+
     @ViewBuilder func workspaceGlass(radius: CGFloat = 14) -> some View {
         let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
         if #available(macOS 26, *) {
@@ -216,8 +262,19 @@ extension View {
         }
     }
 
+    func workspaceSidebar() -> some View {
+        // Each split pane is a separate hosting view. Provide the glass with a
+        // subtle backdrop even when the canvas fills the entire screen.
+        let surface = RoundedRectangle(cornerRadius: 16, style: .continuous)
+        return frame(maxWidth: .infinity, maxHeight: .infinity)
+            .clipShape(surface)
+            .workspaceGlass(radius: 16)
+            .background(LinearGradient(colors: [.accentColor.opacity(0.16), .clear, .accentColor.opacity(0.05)],
+                                       startPoint: .topLeading, endPoint: .bottomTrailing), in: surface)
+    }
+
     func workspacePanel() -> some View {
-        let outline = RoundedRectangle(cornerRadius: 9, style: .continuous)
+        let outline = RoundedRectangle(cornerRadius: 16, style: .continuous)
         return frame(maxWidth: .infinity, maxHeight: .infinity)
             .background(AppStyle.background)
             .clipShape(outline)

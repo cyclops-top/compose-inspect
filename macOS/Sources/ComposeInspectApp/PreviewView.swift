@@ -266,7 +266,11 @@ struct PreviewView: View {
                 } else if !store.hiddenWindowIDs.isEmpty {
                     Text("所有图层均已隐藏").foregroundStyle(.secondary)
                 } else {
-                    EmptyState(icon: "camera", title: "尚未获取界面", subtitle: "选择设备，待页面稳定后点击工具栏中的“抓取界面”。")
+                    VStack(spacing: 12) {
+                        CaptureControl(store: store)
+                        Text(store.canCapture ? "按 ⌘R 抓取当前界面" : "请在顶部选择在线设备和应用")
+                            .foregroundStyle(.secondary).font(.callout)
+                    }.frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
             }
             .contentShape(Rectangle())
@@ -445,6 +449,7 @@ struct PreviewView: View {
                     store.fitImage()
                 }.disabled(store.image == nil)
             }
+            Divider().frame(height: 16)
             toolGroup {
                 toolButton("拖拽（空格拖动或触控板双指滑动）", icon: "hand.draw", active: panning) {
                     store.pickingColor = false
@@ -462,6 +467,7 @@ struct PreviewView: View {
                     }
                 }.disabled(store.image == nil)
             }
+            Divider().frame(height: 16)
             toolGroup {
                 toolButton("选择父组件（⌘⌥↑）", icon: "arrow.up.to.line") {
                     if let id = store.selectedParentID { store.select(id) }
@@ -471,12 +477,12 @@ struct PreviewView: View {
                 }.disabled(!store.canPickImage)
             }.disabled(pickingColor)
         }
+        .padding(5).workspaceGlass(radius: 20)
     }
 
     private func toolGroup<Content: View>(@ViewBuilder content: () -> Content) -> some View {
         HStack(spacing: 0, content: content)
-            .frame(height: 30).padding(4)
-            .workspaceGlass()
+            .frame(height: 30)
     }
 
     private func toolButton(_ title: String, icon: String, active: Bool = false, action: @escaping () -> Void) -> some View {

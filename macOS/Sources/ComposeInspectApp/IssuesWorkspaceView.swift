@@ -87,6 +87,19 @@ struct IssueEditor: View {
                     .background(.background, in: RoundedRectangle(cornerRadius: 6))
                     .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(AppStyle.divider.opacity(0.6)))
                     .frame(minHeight: 60, maxHeight: .infinity)
+                HStack(spacing: 8) {
+                    Button { store.copyCurrentLocator() } label: {
+                        Label("复制当前", systemImage: store.copiedTarget == .current ? "checkmark" : "doc.on.doc")
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .help("复制当前组件、已选参数和描述（⌘⌥C）")
+                    Button { store.copyAllIssues() } label: {
+                        Label("复制全部 (\(store.issues.count))", systemImage: store.copiedTarget == .all ? "checkmark" : "square.stack")
+                    }
+                    .disabled(store.issues.isEmpty)
+                    .help("复制全部已记录的问题（⌘⇧C）")
+                }
+                .controlSize(.small)
             }
         }.padding(.horizontal, 14).padding(.vertical, 10)
     }
