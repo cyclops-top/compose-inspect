@@ -269,16 +269,24 @@ public struct InspectorSnapshotIndex: Sendable {
 
     /// One postorder pass per search, rather than recursively rescanning every subtree per row.
     public func matchingIDs(_ query: String) -> Set<String> {
-        guard !query.isEmpty else { return Set(byID.keys) }
+        searchResults(query).visible
+    }
+
+    /// Only direct hits are navigable. Their ancestors keep the tree connected.
+    public func searchResults(_ query: String) -> (visible: Set<String>, hits: [String]) {
+        guard !query.isEmpty else { return (Set(byID.keys), []) }
         var matches: Set<String> = []
+        var hits: [String] = []
         for node in nodes.reversed() {
             if node.displayName.localizedCaseInsensitiveContains(query)
-                || node.source?.text.localizedCaseInsensitiveContains(query) == true
-                || node.children.contains(where: { matches.contains($0.id) }) {
+                || node.source?.text.localizedCaseInsensitiveContains(query) == true {
+                hits.append(node.id)
+                matches.insert(node.id)
+            } else if node.children.contains(where: { matches.contains($0.id) }) {
                 matches.insert(node.id)
             }
         }
-        return matches
+        return (matches, hits.reversed())
     }
 
     public func path(to id: String) -> [InspectorNode] {

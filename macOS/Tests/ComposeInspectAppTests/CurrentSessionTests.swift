@@ -488,6 +488,69 @@ final class CurrentSessionTests: XCTestCase {
         XCTAssertNotNil(store.presentationIndex.byID["login"])
     }
 
+    @MainActor func testSearchStepsThroughDirectHitsAndKeepsTreeAncestors() async throws {
+        _ = NSApplication.shared
+        let store = WorkspaceStore()
+        try await store.applyCapture(captured())
+        store.search = "textfield"
+        XCTAssertEqual(store.searchHits, ["email", "password"])
+        XCTAssertTrue(store.searchMatches?.contains("screen") == true)
+        store.moveSearch(backward: true)
+        XCTAssertEqual(store.selectedNodeID, "password")
+        store.moveSearch()
+        XCTAssertEqual(store.selectedNodeID, "email")
+        XCTAssertEqual(store.searchPosition, 0)
+        store.moveSearch()
+        XCTAssertEqual(store.selectedNodeID, "password")
+        store.search = "no matching component"
+        store.moveSearch()
+        XCTAssertNil(store.searchPosition)
+        XCTAssertEqual(store.selectedNodeID, "password")
+        store.search = ""
+        XCTAssertTrue(store.searchHits.isEmpty)
+        XCTAssertNil(store.searchMatches)
+        XCTAssertEqual(store.selectedNodeID, "password")
+    }
+
+    @MainActor func testIssueEditorFocusAndResignKeepCurrentNode() async throws {
+        _ = NSApplication.shared
+        let store = WorkspaceStore()
+        try await store.applyCapture(captured())
+        store.select("login")
+        // Simulate a key window without activating the test process on the desktop.
+        final class TestWindow: NSWindow {
+            override var isKeyWindow: Bool { true }
+        }
+        let host = NSHostingController(rootView: IssueEditor(store: store))
+        let window = TestWindow(contentViewController: host)
+        window.setContentSize(NSSize(width: 320, height: 180))
+        host.view.layoutSubtreeIfNeeded()
+        let editor = try XCTUnwrap(store.issueEditor)
+        window.makeFirstResponder(nil)
+        store.writeIssue()
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertTrue(window.firstResponder === editor)
+        editor.insertText("调整", replacementRange: NSRange(location: 0, length: 0))
+        window.makeFirstResponder(nil)
+        XCTAssertFalse(window.firstResponder === editor)
+        XCTAssertEqual(store.selectedNodeID, "login")
+        XCTAssertEqual(store.description, "调整")
+    }
+
+    @MainActor func testIssueShortcutRevealsInspectorAndPreservesSelection() async throws {
+        _ = NSApplication.shared
+        let store = WorkspaceStore()
+        try await store.applyCapture(captured())
+        store.showsInspector = false
+        store.writeIssue()
+        XCTAssertFalse(store.showsInspector)
+        store.select("login")
+        store.writeIssue()
+        XCTAssertTrue(store.showsInspector)
+        XCTAssertEqual(store.selectedNodeID, "login")
+        XCTAssertTrue(store.issues.isEmpty)
+    }
+
     @MainActor func testCaptureRequestPreservesIssuesUntilConfirmed() async throws {
         _ = NSApplication.shared
         let store = WorkspaceStore()

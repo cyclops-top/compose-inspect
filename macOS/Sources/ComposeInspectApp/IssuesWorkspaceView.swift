@@ -76,12 +76,12 @@ struct IssueEditor: View {
             if let key = store.selectedKey {
                 let revision = store.issueEditRevision
                 HStack {
-                    SectionCaption(text: "问题描述")
+                    SectionCaption(text: "问题描述").help("⌘L 写描述，⌘↩ 复制当前组件")
                     Spacer(minLength: 5)
                     Text(store.currentIssue == nil ? "未记录" : "已自动记录")
                         .font(.system(size: 10)).foregroundStyle(.tertiary)
                 }
-                ComponentTextEditor(component: key, text: store.description) { text, key in
+                ComponentTextEditor(component: key, text: store.description, register: { store.issueEditor = $0 }) { text, key in
                     store.edit(text, for: key, revision: revision)
                 }.id(revision)
                     .background(.background, in: RoundedRectangle(cornerRadius: 6))

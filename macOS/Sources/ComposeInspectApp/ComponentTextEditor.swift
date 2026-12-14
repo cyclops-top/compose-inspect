@@ -6,6 +6,7 @@ import SwiftUI
 struct ComponentTextEditor: NSViewRepresentable {
     let component: ComponentKey
     let text: String
+    let register: (NSTextView) -> Void
     let onChange: (String, ComponentKey) -> Void
 
     func makeCoordinator() -> Coordinator { Coordinator(component: component, onChange: onChange) }
@@ -34,6 +35,7 @@ struct ComponentTextEditor: NSViewRepresentable {
         editor.textContainerInset = NSSize(width: 8, height: 8)
         editor.string = text
         editor.setAccessibilityLabel("当前组件的问题描述，留空不记录")
+        register(editor)
         return scroll
     }
 

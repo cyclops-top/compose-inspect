@@ -68,6 +68,17 @@ struct ComposeInspectApp: App {
                 Button(store.isCapturing ? "停止抓取" : "抓取界面") { store.requestCapture(settings: toolchain) }
                     .keyboardShortcut("r").disabled(!store.canCapture && !store.isCapturing)
                 Divider()
+                Button("查找组件") {
+                    store.showsHierarchy = true
+                    store.searchRequest &+= 1
+                }.keyboardShortcut("f")
+                Button("下一个匹配") { store.moveSearch() }
+                    .keyboardShortcut("g").disabled(store.searchHits.isEmpty || store.isCapturing)
+                Button("上一个匹配") { store.moveSearch(backward: true) }
+                    .keyboardShortcut("g", modifiers: [.command, .shift]).disabled(store.searchHits.isEmpty || store.isCapturing)
+                Divider()
+                Button("写问题描述") { store.writeIssue() }
+                    .keyboardShortcut("l").disabled(store.selectedKey == nil || store.isCapturing)
                 Button(store.pickingColor ? "退出取色" : "取消选择") { store.handleEscape() }
                     .keyboardShortcut(.escape, modifiers: []).disabled(!store.pickingColor && store.selectedNodeID == nil)
                 Divider()
@@ -120,10 +131,22 @@ struct ComposeInspectApp: App {
                     if !event.isARepeat { store.copyCurrentLocator() }
                     return true
                 }
-                guard event.keyCode == 53, modifiers.isEmpty,
-                      store.pickingColor || store.selectedNodeID != nil else { return false }
-                // Let the input method dismiss its composition before clearing selection.
-                if let editor = window.firstResponder as? NSTextView, editor.hasMarkedText() { return false }
+                // Give the input method first chance to commit or cancel composition.
+                let editor = window.firstResponder as? NSTextView
+                if editor?.hasMarkedText() == true { return false }
+                if let editor, editor === store.issueEditor, modifiers == .command, event.keyCode == 36 {
+                    if !event.isARepeat { store.copyCurrentLocator() }
+                    return true
+                }
+                guard event.keyCode == 53, modifiers.isEmpty else { return false }
+                if let editor, editor === store.issueEditor || (editor.isFieldEditor && store.searchFocused) {
+                    if !event.isARepeat {
+                        if editor.isFieldEditor { store.search = "" }
+                        window.makeFirstResponder(nil)
+                    }
+                    return true
+                }
+                guard store.pickingColor || store.selectedNodeID != nil else { return false }
                 if !event.isARepeat { store.handleEscape() }
                 return true
             }

@@ -119,6 +119,18 @@ struct PreviewView: View {
             }
             HStack(spacing: 8) {
                 breadcrumb
+                if store.selectedKey != nil && !pickingColor {
+                    HStack(spacing: 10) {
+                        Button { store.writeIssue() } label: { Image(systemName: "square.and.pencil") }
+                            .accessibilityLabel("写问题描述").help("写问题描述（⌘L）")
+                        Button { store.copyCurrentLocator() } label: {
+                            Image(systemName: store.copiedTarget == .current ? "checkmark" : "doc.on.doc")
+                        }
+                        .accessibilityLabel("复制当前组件").help("复制当前组件（⌘⌥C）")
+                    }
+                    .buttonStyle(.borderless).padding(.trailing, 12)
+                    .disabled(store.isCapturing)
+                }
                 if pickingColor {
                     Picker("倍率", selection: $magnification) {
                         ForEach(LoupeMagnification.allCases, id: \.self) { value in
@@ -500,8 +512,19 @@ struct PreviewView: View {
     private var breadcrumb: some View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 7) {
-                if store.path.isEmpty { Text("点击截图或组件树选择组件").foregroundStyle(.secondary) }
-                ForEach(Array(store.path.enumerated()), id: \.element.id) { index, node in
+                let path = store.path
+                if path.isEmpty { Text("点击截图或组件树选择组件").foregroundStyle(.secondary) }
+                if path.count > 5 {
+                    Menu {
+                        ForEach(Array(path.dropLast(4).enumerated()), id: \.element.id) { level, node in
+                            Button("\(level) · \(node.shortName)") { store.select(node.id) }
+                        }
+                    } label: { Image(systemName: "ellipsis") }
+                    .menuStyle(.borderlessButton).fixedSize()
+                    .accessibilityLabel("更上层组件").help("查看完整上层路径")
+                    Image(systemName: "chevron.right").font(.caption2).foregroundStyle(.tertiary)
+                }
+                ForEach(Array(path.suffix(path.count > 5 ? 4 : 5).enumerated()), id: \.element.id) { index, node in
                     if index > 0 { Image(systemName: "chevron.right").font(.system(size: 8)).foregroundStyle(.tertiary) }
                     Button(node.shortName) { store.select(node.id) }
                         .buttonStyle(.plain).foregroundStyle(node.id == store.selectedNodeID ? .primary : .secondary)

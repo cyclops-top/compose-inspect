@@ -154,8 +154,41 @@ final class WorkspaceStore {
         didSet { updatePresentationIndex() }
     }
     private(set) var searchMatches: Set<String>?
+    private(set) var searchHits: [String] = []
+    var searchRequest = 0
+    @ObservationIgnored var searchFocused = false
+    @ObservationIgnored weak var issueEditor: NSTextView?
+
     private func updateSearchMatches() {
-        searchMatches = search.isEmpty ? nil : presentationIndex.matchingIDs(search).filter { isInVisibleWindow($0) }
+        guard !search.isEmpty else {
+            searchMatches = nil
+            searchHits = []
+            return
+        }
+        let results = presentationIndex.searchResults(search)
+        searchMatches = results.visible.filter { isInVisibleWindow($0) }
+        searchHits = results.hits.filter { isInVisibleWindow($0) }
+    }
+
+    var searchPosition: Int? { selectedNodeID.flatMap { searchHits.firstIndex(of: $0) } }
+
+    func moveSearch(backward: Bool = false) {
+        guard !isCapturing, !searchHits.isEmpty else { return }
+        let count = searchHits.count
+        let position = searchPosition ?? (backward ? 0 : -1)
+        select(searchHits[(position + (backward ? -1 : 1) + count) % count])
+    }
+
+    func writeIssue() {
+        guard let key = selectedKey, !isCapturing else { return }
+        showsInspector = true
+        DispatchQueue.main.async { [weak self] in
+            guard let self, self.selectedKey == key, let editor = self.issueEditor,
+                  let window = editor.window, window.isKeyWindow else { return }
+            window.makeFirstResponder(editor)
+            editor.setSelectedRange(NSRange(location: (editor.string as NSString).length, length: 0))
+            editor.scrollRangeToVisible(editor.selectedRange())
+        }
     }
     var showWireframes = UserDefaults.standard.object(forKey: "showWireframes") as? Bool ?? true {
         didSet { UserDefaults.standard.set(showWireframes, forKey: "showWireframes") }

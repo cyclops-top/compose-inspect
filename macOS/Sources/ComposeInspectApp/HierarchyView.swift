@@ -7,6 +7,7 @@ struct HierarchyView: View {
     @Bindable var store: WorkspaceStore
     @State private var showingFilterConfiguration = false
     @State private var showingLayers = false
+    @FocusState private var searchFocused: Bool
     var body: some View {
         VStack(spacing: 0) {
             HStack {
@@ -26,6 +27,11 @@ struct HierarchyView: View {
                 componentTree
             }
         }.workspaceSidebar()
+            .onChange(of: store.searchRequest) {
+                showingLayers = false
+                DispatchQueue.main.async { searchFocused = true }
+            }
+            .onChange(of: searchFocused) { store.searchFocused = searchFocused }
             .sheet(isPresented: $showingFilterConfiguration) { NodeFilterSettingsView(store: store) }
     }
 
@@ -79,6 +85,9 @@ struct HierarchyView: View {
         HStack(spacing: 6) {
             Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
             TextField("查找组件", text: $store.search).textFieldStyle(.plain)
+                .focused($searchFocused)
+                .help("查找组件或源文件（⌘F）")
+                .onSubmit { store.moveSearch() }
             if !store.search.isEmpty {
                 Button { store.search = "" } label: { Image(systemName: "xmark.circle.fill").foregroundStyle(.tertiary) }
                     .buttonStyle(.plain).help("清除搜索")
@@ -101,6 +110,19 @@ struct HierarchyView: View {
             }.buttonStyle(.plain).help("配置精简规则").accessibilityLabel("配置精简规则")
         }.toggleStyle(.checkbox).font(.system(size: 11))
             .padding(.horizontal, 10).padding(.bottom, 12)
+        if !store.searchHits.isEmpty {
+            HStack(spacing: 8) {
+                let count = store.searchHits.count
+                Text(store.searchPosition.map { "\($0 + 1) / \(count)" } ?? "\(count) 个匹配")
+                    .monospacedDigit().foregroundStyle(.secondary)
+                Spacer()
+                Button { store.moveSearch(backward: true) } label: { Image(systemName: "chevron.up") }
+                    .help("上一个匹配（⇧⌘G）").accessibilityLabel("上一个匹配")
+                Button { store.moveSearch() } label: { Image(systemName: "chevron.down") }
+                    .help("下一个匹配（⌘G）").accessibilityLabel("下一个匹配")
+            }
+            .controlSize(.small).padding(.horizontal, 12).padding(.bottom, 8)
+        }
         if store.searchesAllComponents {
             Button("正在搜索本次采集 · 恢复筛选") { store.searchesAllComponents = false }
                 .font(.caption)
