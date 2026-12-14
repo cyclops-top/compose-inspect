@@ -627,9 +627,29 @@ final class HierarchyRowView: NSTableRowView {
 
     override func draw(_ dirtyRect: NSRect) {
         super.draw(dirtyRect)
+        // The native inactive selection blends into the glass when editing a description.
+        if isSelected && !isEmphasized {
+            drawInactiveSelection()
+        }
         (isSelected && isEmphasized ? NSColor.selectedControlTextColor : .secondaryLabelColor)
             .withAlphaComponent(0.6).setStroke()
         branchPath().stroke()
+    }
+
+    private func drawInactiveSelection() {
+        // Anchor the marker to the viewport even when the tree scrolls horizontally.
+        let rect = NSRect(x: visibleRect.minX + 1, y: bounds.minY + 1,
+                          width: visibleRect.width - 2, height: bounds.height - 2)
+        guard rect.width > 8, rect.height > 8 else { return }
+        let accent = NSColor.controlAccentColor
+        let highlight = NSBezierPath(roundedRect: rect, xRadius: 6, yRadius: 6)
+        accent.withAlphaComponent(0.24).setFill()
+        highlight.fill()
+        accent.withAlphaComponent(0.85).setStroke()
+        highlight.stroke()
+        let marker = NSRect(x: rect.minX + 1, y: rect.minY + 4, width: 3, height: rect.height - 8)
+        accent.setFill()
+        NSBezierPath(roundedRect: marker, xRadius: 1.5, yRadius: 1.5).fill()
     }
 
     func branchPath() -> NSBezierPath {
@@ -683,6 +703,9 @@ private final class HierarchyScrollView: NSScrollView {
         let rows = outline.rows(in: outline.visibleRect)
         for row in rows.location..<(rows.location + rows.length) {
             outline.view(atColumn: 0, row: row, makeIfNecessary: false)?.needsLayout = true
+            if outline.isRowSelected(row) {
+                outline.rowView(atRow: row, makeIfNecessary: false)?.needsDisplay = true
+            }
         }
     }
     override func tile() {

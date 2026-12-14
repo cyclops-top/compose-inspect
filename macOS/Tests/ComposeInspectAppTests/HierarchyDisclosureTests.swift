@@ -33,6 +33,35 @@ final class HierarchyDisclosureTests: XCTestCase {
         }
     }
 
+    func testInactiveSelectionKeepsMarkerAndTintInBothAppearances() throws {
+        _ = NSApplication.shared
+        let row = HierarchyRowView(frame: NSRect(x: 0, y: 0, width: 240, height: 29))
+        row.isEmphasized = false
+        for appearance in [NSAppearance.Name.aqua, .darkAqua] {
+            row.appearance = NSAppearance(named: appearance)
+            row.appearance?.performAsCurrentDrawingAppearance {
+                @MainActor func render(selected: Bool) -> NSBitmapImageRep {
+                    row.isSelected = selected
+                    let bitmap = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 240, pixelsHigh: 29,
+                        bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
+                        colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)!
+                    NSGraphicsContext.saveGraphicsState()
+                    NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: bitmap)
+                    NSColor.windowBackgroundColor.setFill()
+                    row.bounds.fill()
+                    row.draw(row.bounds)
+                    NSGraphicsContext.restoreGraphicsState()
+                    return bitmap
+                }
+                let selected = render(selected: true)
+                let normal = render(selected: false)
+                XCTAssertNotEqual(selected.colorAt(x: 3, y: 14), selected.colorAt(x: 120, y: 14))
+                XCTAssertNotEqual(selected.colorAt(x: 120, y: 14), normal.colorAt(x: 120, y: 14))
+                XCTAssertEqual(normal.colorAt(x: 3, y: 14), normal.colorAt(x: 120, y: 14))
+            }
+        }
+    }
+
     func testSingleChildIndentsAndParentCollapsesWithNativeDisclosure() async throws {
         _ = NSApplication.shared
         let source = Source()
