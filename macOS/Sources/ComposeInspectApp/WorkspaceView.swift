@@ -14,12 +14,12 @@ struct WorkspaceView: View {
             PersistentSplitView(name: "workspace", horizontal: false, flexiblePane: 0, spaced: true, panes: [
                 .init(minimum: 260) {
                     PersistentSplitView(name: "inspection", horizontal: true, flexiblePane: 1, spaced: true, panes: [
-                        .init(minimum: 180, preferred: 240) { HierarchyView(store: store).workspacePanel() },
+                        .init(minimum: 180, preferred: 280, collapsed: !store.showsHierarchy) { HierarchyView(store: store) },
                         .init(minimum: 260) { PreviewView(store: store).workspacePanel() },
-                        .init(minimum: 255, preferred: 300) { InspectorView(store: store).workspacePanel() }
+                        .init(minimum: 255, preferred: 320, collapsed: !store.showsInspector) { InspectorView(store: store).workspacePanel() }
                     ])
                 },
-                .init(minimum: 170, preferred: 170) { IssuesWorkspaceView(store: store) }
+                .init(minimum: 170, preferred: 210, collapsed: !store.showsIssues) { IssuesWorkspaceView(store: store) }
             ])
             .padding(.horizontal, 6)
             .padding(.vertical, 4)
@@ -30,7 +30,10 @@ struct WorkspaceView: View {
         .background(AppStyle.background)
         .toolbar {
             ToolbarItem(placement: .navigation) {
-                HStack(spacing: 14) {
+                HStack(spacing: 9) {
+                    Button { store.showsHierarchy.toggle() } label: { Image(systemName: "sidebar.left") }
+                        .help("显示或隐藏组件树").accessibilityLabel("组件树")
+
                     Menu {
                         Button("刷新设备") { refreshDevices() }
                         Divider()
@@ -60,46 +63,18 @@ struct WorkspaceView: View {
                             }
                         }.disabled(store.deviceSession.automaticallySelectForeground)
                         .help("按前台 Activity 定位主应用；其他应用的悬浮窗请通过应用列表手动选择。")
-                    } label: { HStack(spacing: 5) { Image(systemName: "app"); Text(store.deviceSession.automaticallySelectForeground ? "自动获取前台应用" : (store.deviceSession.packageName.isEmpty ? "选择应用" : store.deviceSession.packageName)) } }
+                    } label: { HStack(spacing: 5) { Image(systemName: "app"); Text(store.deviceSession.automaticallySelectForeground ? "自动前台" : (store.deviceSession.packageName.isEmpty ? "选择应用" : store.deviceSession.packageName)).lineLimit(1).truncationMode(.middle).frame(maxWidth: 155) } }
                     .disabled(store.isCapturing || store.deviceSession.resolvingCaptureTarget)
-                }.font(.system(size: 12))
-            }
-            ToolbarItem(placement: .principal) {
-                HStack(spacing: 6) {
                     Button {
                         if store.isCapturing { store.stopCapture() }
                         else { Task { await store.capture(settings: tools) } }
                     } label: {
                         Label(store.isCapturing ? "停止抓取" : "抓取界面", systemImage: store.isCapturing ? "stop.fill" : "camera.fill")
-                            .labelStyle(.iconOnly)
-                            .offset(y: store.isCapturing ? 0 : -1)
-                    }.buttonStyle(CaptureButtonStyle(stopping: store.isCapturing))
+                            .labelStyle(.titleAndIcon)
+                    }.tint(store.isCapturing ? .red : .accentColor)
                         .accessibilityLabel(store.isCapturing ? "停止获取界面" : "获取界面")
                         .help(store.isCapturing ? "停止本次获取界面" : (store.issues.isEmpty ? "获取当前界面" : "抓取新界面并清空当前 \(store.issues.count) 条问题"))
                         .disabled(!canCapture && !store.isCapturing)
-                    if let metadata = store.snapshot.captureMetadata {
-                        Button { showingCaptureMethod.toggle() } label: {
-                            Label("SDK 采集信息", systemImage: "bolt.fill")
-                                .labelStyle(.iconOnly)
-                                .frame(width: 18, height: 18)
-                        }
-                        .help("查看当前结果的采集方式")
-                        .popover(isPresented: $showingCaptureMethod) {
-                            VStack(alignment: .leading, spacing: 12) {
-                                Text("本次通过 SDK 获取")
-                                    .font(.headline)
-                                Text(metadata.packageName).font(.caption).foregroundStyle(.secondary)
-                                Text("采集耗时：\(max(0, metadata.finishedAt.timeIntervalSince(metadata.startedAt)), specifier: "%.1f") 秒")
-                                    .font(.caption)
-                                ForEach(metadata.diagnostics.filter { $0.hasPrefix("耗时：") || $0.hasPrefix("传输：") || $0.hasPrefix("采集模式：") || $0.hasPrefix("采集器：") }, id: \.self) { detail in
-                                    Text(detail).font(.caption).foregroundStyle(.secondary)
-                                }
-                            }
-                            .textSelection(.enabled)
-                            .padding(16)
-                            .frame(width: 380)
-                        }
-                    }
                     Button { showingCaptureFilters = true } label: {
                         Label("抓取选项", systemImage: "slider.horizontal.3")
                             .labelStyle(.iconOnly)
@@ -107,10 +82,27 @@ struct WorkspaceView: View {
                     }
                     .help("配置组件详情和节点筛选")
                 }
-                .font(.system(size: 13, weight: .medium))
-                .buttonStyle(.bordered)
-                .buttonBorderShape(.roundedRectangle(radius: 7))
-                .controlSize(.regular)
+                .buttonStyle(.borderless)
+                .font(.callout)
+            }
+            ToolbarItem(placement: .principal) {
+                PreviewControls(store: store)
+            }
+            ToolbarItem(placement: .primaryAction) {
+                HStack(spacing: 12) {
+                    Button { store.copyCurrentLocator() } label: {
+                        Label("复制定位", systemImage: "doc.on.doc")
+                    }
+                    .disabled(store.selectedNodeID == nil)
+                    .help("复制当前组件的 AI 定位信息（⌘⌥C）")
+                    Button { store.showsIssues.toggle() } label: {
+                        Label("问题 \(store.issues.count)", systemImage: store.showsIssues ? "text.bubble.fill" : "text.bubble")
+                    }
+                    .help("显示或隐藏问题列表和定位预览")
+                    Button { store.showsInspector.toggle() } label: { Image(systemName: "sidebar.right") }
+                        .help("显示或隐藏组件属性").accessibilityLabel("组件属性")
+                }
+                .buttonStyle(.borderless).labelStyle(.titleAndIcon)
             }
         }
         .alert("无法完成操作", isPresented: Binding(get: { store.errorMessage != nil }, set: { if !$0 { store.errorMessage = nil } })) {
@@ -160,6 +152,29 @@ struct WorkspaceView: View {
                 Circle().fill(store.snapshot.captureMetadata == nil ? Color.secondary : Color.green).frame(width: 5, height: 5)
                 Text(store.notice).lineLimit(1)
             }
+            if let metadata = store.snapshot.captureMetadata {
+                Button { showingCaptureMethod.toggle() } label: {
+                    Label("SDK", systemImage: "bolt.fill")
+                        .labelStyle(.titleAndIcon)
+                }
+                .buttonStyle(.plain)
+                .help("查看当前结果的采集方式")
+                .popover(isPresented: $showingCaptureMethod) {
+                    VStack(alignment: .leading, spacing: 12) {
+                        Text("本次通过 SDK 获取")
+                            .font(.headline)
+                        Text(metadata.packageName).font(.caption).foregroundStyle(.secondary)
+                        Text("采集耗时：\(max(0, metadata.finishedAt.timeIntervalSince(metadata.startedAt)), specifier: "%.1f") 秒")
+                            .font(.caption)
+                        ForEach(metadata.diagnostics.filter { $0.hasPrefix("耗时：") || $0.hasPrefix("传输：") || $0.hasPrefix("采集模式：") || $0.hasPrefix("采集器：") }, id: \.self) { detail in
+                            Text(detail).font(.caption).foregroundStyle(.secondary)
+                        }
+                    }
+                    .textSelection(.enabled)
+                    .padding(16)
+                    .frame(width: 380)
+                }
+            }
             Spacer()
             if !tools.androidProjectPath.isEmpty {
                 Label((tools.androidProjectPath as NSString).lastPathComponent, systemImage: "folder")
@@ -192,6 +207,15 @@ private extension NSColor {
 }
 
 extension View {
+    @ViewBuilder func workspaceGlass(radius: CGFloat = 14) -> some View {
+        let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
+        if #available(macOS 26, *) {
+            self.glassEffect(.regular, in: shape)
+        } else {
+            self.background(.regularMaterial, in: shape)
+        }
+    }
+
     func workspacePanel() -> some View {
         let outline = RoundedRectangle(cornerRadius: 9, style: .continuous)
         return frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -232,8 +256,10 @@ private final class WorkspaceSplitView: NSSplitView {
 struct PersistentSplitPane {
     let minimum: CGFloat
     let preferred: CGFloat?
+    let collapsed: Bool
     let content: AnyView
-    init<Content: View>(minimum: CGFloat, preferred: CGFloat? = nil, @ViewBuilder content: () -> Content) {
+    init<Content: View>(minimum: CGFloat, preferred: CGFloat? = nil, collapsed: Bool = false, @ViewBuilder content: () -> Content) {
+        self.collapsed = collapsed
         self.minimum = minimum; self.preferred = preferred; self.content = AnyView(content().frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading))
     }
 }
@@ -280,6 +306,16 @@ final class PersistedSplitController: NSSplitViewController {
 
     func configure(panes: [PersistentSplitPane], tools: ToolchainSettings) {
         self.panes = panes
+        defer {
+            for (index, pane) in panes.enumerated() where index != flexiblePane {
+                let item = splitViewItems[index]
+                guard item.isCollapsed != pane.collapsed else { continue }
+                if let split = splitView as? WorkspaceSplitView {
+                    split.bottomHeight?.isActive = !pane.collapsed
+                }
+                item.isCollapsed = pane.collapsed
+            }
+        }
         if hosts.isEmpty {
             splitView.isVertical = horizontal
             splitView.dividerStyle = .thin
@@ -345,26 +381,10 @@ final class PersistedSplitController: NSSplitViewController {
         saveSizes()
     }
     private func saveSizes() {
+        guard !splitViewItems.contains(where: { $0.isCollapsed }) else { return }
         let sizes = splitView.arrangedSubviews.map { Double(horizontal ? $0.frame.width : $0.frame.height) }
         guard sizes.count == panes.count, sizes.allSatisfy({ $0.isFinite && $0 > 0 }) else { return }
         UserDefaults.standard.set(sizes, forKey: storageKey)
-    }
-}
-
-private struct CaptureButtonStyle: ButtonStyle {
-    let stopping: Bool
-    @Environment(\.isEnabled) private var isEnabled
-
-    func makeBody(configuration: Configuration) -> some View {
-        let tint: Color = stopping ? .red : .accentColor
-        configuration.label
-            .font(.system(size: 15, weight: .semibold))
-            .foregroundStyle(.white)
-            .frame(width: 40, height: 28)
-            .background((isEnabled ? tint : .secondary).gradient, in: Capsule())
-            .brightness(configuration.isPressed ? -0.12 : 0)
-            .opacity(isEnabled ? 1 : 0.5)
-            .contentShape(Capsule())
     }
 }
 

@@ -5,10 +5,9 @@ import SwiftUI
 struct IssuesWorkspaceView: View {
     @Bindable var store: WorkspaceStore
     var body: some View {
-        PersistentSplitView(name: "issues.columns", horizontal: true, flexiblePane: 2, spaced: true, panes: [
+        PersistentSplitView(name: "issues.drawer", horizontal: true, flexiblePane: 1, spaced: true, panes: [
             .init(minimum: 180, preferred: 250) { issueList.workspacePanel() },
-            .init(minimum: 220, preferred: 350) { aiPreview.workspacePanel() },
-            .init(minimum: 230) { editor.workspacePanel() }
+            .init(minimum: 220, preferred: 350) { aiPreview.workspacePanel() }
         ])
     }
 
@@ -67,30 +66,27 @@ struct IssuesWorkspaceView: View {
             .padding(12)
     }
 
-    private var editor: some View {
+}
+
+struct IssueEditor: View {
+    @Bindable var store: WorkspaceStore
+
+    var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text(store.selectedNode.map { "当前组件 · \($0.displayName)" } ?? "选择组件后输入描述")
-                .font(.system(size: 12, weight: .medium)).lineLimit(1)
-            if store.selectedNode != nil, let key = store.selectedKey {
+            if let key = store.selectedKey {
                 let revision = store.issueEditRevision
                 HStack {
-                    Text(store.sourceSummary)
-                        .font(.system(size: 10, design: .monospaced)).foregroundStyle(.secondary).lineLimit(1)
+                    SectionCaption(text: "问题描述")
                     Spacer(minLength: 5)
                     Text(store.currentIssue == nil ? "未记录" : "已自动记录")
                         .font(.system(size: 10)).foregroundStyle(.tertiary)
                 }
-                SectionCaption(text: "问题描述 / 期望修改")
                 ComponentTextEditor(component: key, text: store.description) { text, key in
                     store.edit(text, for: key, revision: revision)
                 }.id(revision)
                     .background(.background, in: RoundedRectangle(cornerRadius: 6))
                     .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(AppStyle.divider.opacity(0.6)))
                     .frame(minHeight: 60, maxHeight: .infinity)
-                Text("描述可选；留空也能复制组件定位信息。")
-                    .font(.system(size: 10)).foregroundStyle(.tertiary)
-            } else {
-                EmptyState(icon: "cursorarrow.click", title: "先选择一个组件", subtitle: "在截图或组件树中选择后，直接输入描述。")
             }
         }.padding(.horizontal, 14).padding(.vertical, 10)
     }

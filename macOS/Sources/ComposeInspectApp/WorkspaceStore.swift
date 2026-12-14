@@ -4,6 +4,11 @@ import Observation
 
 @MainActor @Observable
 final class WorkspaceStore {
+    var showing3D = false
+    var showsHierarchy = true
+    var showsInspector = true
+    var showsIssues = false
+
     private(set) var snapshot: InspectorSnapshot
     private var captureRevision = UUID()
     @ObservationIgnored private var captureTask: Task<Void, Error>?

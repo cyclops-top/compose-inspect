@@ -16,7 +16,7 @@ struct HierarchyView: View {
                         Text("图层").tag(true)
                     }.pickerStyle(.segmented).labelsHidden()
                 } else {
-                    SectionCaption(text: "组件树")
+                    Text("组件树").font(.headline)
                 }
                 Spacer()
             }.padding(.horizontal, 14).frame(height: 35)
@@ -25,7 +25,7 @@ struct HierarchyView: View {
             } else {
                 componentTree
             }
-        }.background(AppStyle.sidebar)
+        }.workspaceGlass(radius: 16)
             .sheet(isPresented: $showingFilterConfiguration) { NodeFilterSettingsView(store: store) }
     }
 
@@ -84,8 +84,8 @@ struct HierarchyView: View {
                     .buttonStyle(.plain).help("清除搜索")
             }
         }.font(.system(size: 12)).padding(7)
-            .background(.background, in: RoundedRectangle(cornerRadius: 6))
-            .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(AppStyle.divider.opacity(0.5)))
+            .padding(.horizontal, 4)
+            .background(.quaternary, in: Capsule())
             .padding(.horizontal, 10).padding(.bottom, 8)
         HStack(spacing: 6) {
             Toggle("精简", isOn: $store.hideInternalNodes)
@@ -141,7 +141,7 @@ struct NativeHierarchyView: NSViewRepresentable {
         outline.usesAutomaticRowHeights = false
         outline.rowHeight = 29
         outline.intercellSpacing = .zero
-        outline.indentationPerLevel = 16
+        outline.indentationPerLevel = 10
         outline.columnAutoresizingStyle = .noColumnAutoresizing
         outline.style = .sourceList
         outline.backgroundColor = .clear

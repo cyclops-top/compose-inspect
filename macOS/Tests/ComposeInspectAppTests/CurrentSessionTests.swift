@@ -225,7 +225,7 @@ final class CurrentSessionTests: XCTestCase {
         let store = WorkspaceStore()
         try await store.applyCapture(captured())
         store.select("login")
-        let host = NSHostingController(rootView: IssuesWorkspaceView(store: store).environment(ToolchainSettings()))
+        let host = NSHostingController(rootView: InspectorView(store: store).environment(ToolchainSettings()))
         let window = NSWindow(contentViewController: host)
         window.setContentSize(NSSize(width: 1000, height: 300))
         defer { window.orderOut(nil) }

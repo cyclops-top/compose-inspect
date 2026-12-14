@@ -1,8 +1,33 @@
 import AppKit
+import SwiftUI
 import XCTest
 @testable import ComposeInspectApp
 
 final class TitleBarTests: XCTestCase {
+    @MainActor
+    func testToolbarPanelVisibilityKeepsPreviewMounted() {
+        _ = NSApplication.shared
+        let tools = ToolchainSettings()
+        let controller = PersistedSplitController()
+        controller.storageKey = UUID().uuidString
+        defer { UserDefaults.standard.removeObject(forKey: controller.storageKey) }
+        controller.flexiblePane = 1
+        func configure(_ collapsed: Bool) {
+            controller.configure(panes: [
+                .init(minimum: 180, collapsed: collapsed) { Color.clear },
+                .init(minimum: 260) { Color.clear },
+                .init(minimum: 255, collapsed: collapsed) { Color.clear }
+            ], tools: tools)
+        }
+        configure(false)
+        let preview = controller.splitViewItems[1].viewController
+        configure(true)
+        XCTAssertEqual(controller.splitViewItems.map(\.isCollapsed), [true, false, true])
+        configure(false)
+        XCTAssertEqual(controller.splitViewItems.map(\.isCollapsed), [false, false, false])
+        XCTAssertTrue(preview === controller.splitViewItems[1].viewController)
+    }
+
     @MainActor
     func testDoubleClickFillsVisibleFrameThenRestoresOriginalFrame() throws {
         _ = NSApplication.shared

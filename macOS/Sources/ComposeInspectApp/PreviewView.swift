@@ -2,12 +2,62 @@ import ComposeInspectCore
 import AppKit
 import SwiftUI
 
+struct PreviewControls: View {
+    @Bindable var store: WorkspaceStore
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Picker("预览模式", selection: $store.showing3D) {
+                Text("2D").tag(false)
+                Text("3D").tag(true)
+            }.pickerStyle(.segmented).labelsHidden().fixedSize()
+                .help("切换截图与整页立体预览")
+                .disabled(store.isCapturing || (!store.showing3D && (store.image == nil || store.snapshot.roots.isEmpty)))
+            if !store.showing3D {
+                Toggle(isOn: $store.skipsDuplicateHitBounds) {
+                    Label("跳过重复选框", systemImage: "square.on.square")
+                }
+                .labelStyle(.iconOnly)
+                .toggleStyle(.button)
+                .fixedSize()
+                .help("父子选框重合时只选最外层")
+            }
+            overlapPicker
+        }
+        .disabled(store.isCapturing)
+    }
+
+    @ViewBuilder private var overlapPicker: some View {
+        if !store.showing3D && !store.pickingColor && store.hitCandidates.count > 1 {
+            HStack(spacing: 6) {
+                Button { store.cycleHitCandidate(-1) } label: { Image(systemName: "chevron.left") }
+                    .help("上一个重叠组件（⌘⌥[）").accessibilityLabel("上一个重叠组件")
+                Menu {
+                    ForEach(store.hitCandidates, id: \.self) { id in
+                        if let node = store.presentationIndex.byID[id] {
+                            Button { store.selectHitCandidate(id) } label: {
+                                Text((id == store.selectedNodeID ? "✓ " : "") + node.displayName)
+                                Text(store.sourceSummary(for: id))
+                            }
+                        }
+                    }
+                } label: {
+                    Text("\((store.selectedNodeID.flatMap { store.hitCandidates.firstIndex(of: $0) } ?? 0) + 1)/\(store.hitCandidates.count) 重叠组件")
+                }.menuStyle(.borderlessButton).fixedSize()
+                Button { store.cycleHitCandidate(1) } label: { Image(systemName: "chevron.right") }
+                    .help("下一个重叠组件（⌘⌥]）").accessibilityLabel("下一个重叠组件")
+            }.buttonStyle(.plain).font(.callout).fixedSize()
+        }
+    }
+
+}
+
 struct PreviewView: View {
     private struct PageSource: Hashable {
         let snapshot: UUID
         let image: ObjectIdentifier
     }
-    @State private var showing3D = false
+    private var showing3D: Bool { store.showing3D }
     @State private var loaded3D = false
     @Bindable var store: WorkspaceStore
     @GestureState private var pinch: MagnifyGesture.Value?
@@ -29,25 +79,6 @@ struct PreviewView: View {
     @State private var inputMonitor: Any?
     var body: some View {
         VStack(spacing: 0) {
-            HStack {
-                Picker("预览模式", selection: $showing3D) {
-                    Text("2D").tag(false)
-                    Text("3D").tag(true)
-                }.pickerStyle(.segmented).labelsHidden().fixedSize()
-                    .help("切换截图与整页立体预览")
-                    .disabled(store.isCapturing || (!showing3D && (store.image == nil || store.snapshot.roots.isEmpty)))
-                if !showing3D {
-                    Toggle(isOn: $store.skipsDuplicateHitBounds) {
-                        Label("跳过重复选框", systemImage: "square.on.square")
-                    }
-                    .labelStyle(.iconOnly)
-                    .toggleStyle(.button)
-                    .fixedSize()
-                    .help("父子选框重合时只选最外层")
-                }
-                Spacer()
-            }.padding(.horizontal, 10).padding(.vertical, 6)
-            Divider()
             ZStack {
                 if showing3D || loaded3D {
                     if !store.visibleRoots.isEmpty,
@@ -304,21 +335,7 @@ struct PreviewView: View {
         .background(AppStyle.canvas)
         .allowsHitTesting(!store.isCapturing)
         .overlay(alignment: .bottom) {
-            ViewThatFits(in: .horizontal) {
-                HStack(spacing: 8) {
-                    overlapPicker
-                    Spacer(minLength: 0)
-                    floatingTools.fixedSize()
-                }
-                VStack(alignment: .leading, spacing: 6) {
-                    overlapPicker
-                    HStack(spacing: 0) {
-                        Spacer(minLength: 0)
-                        floatingTools
-                    }
-                }
-            }
-            .padding(12)
+            floatingTools.padding(12)
         }
         .overlay(alignment: .top) {
             if pickingColor, let copiedColor {
@@ -415,30 +432,6 @@ struct PreviewView: View {
         return (zoom, clampedPan(proposed, zoom: zoom, in: size))
     }
 
-    @ViewBuilder private var overlapPicker: some View {
-        if !pickingColor && store.hitCandidates.count > 1 {
-            HStack(spacing: 6) {
-                Button { store.cycleHitCandidate(-1) } label: { Image(systemName: "chevron.left") }
-                    .help("上一个重叠组件（⌘⌥[）").accessibilityLabel("上一个重叠组件")
-                Menu {
-                    ForEach(store.hitCandidates, id: \.self) { id in
-                        if let node = store.presentationIndex.byID[id] {
-                            Button { store.selectHitCandidate(id) } label: {
-                                Text((id == store.selectedNodeID ? "✓ " : "") + node.displayName)
-                                Text(store.sourceSummary(for: id))
-                            }
-                        }
-                    }
-                } label: {
-                    Text("\((store.selectedNodeID.flatMap { store.hitCandidates.firstIndex(of: $0) } ?? 0) + 1)/\(store.hitCandidates.count) 重叠组件")
-                }.menuStyle(.borderlessButton).fixedSize()
-                Button { store.cycleHitCandidate(1) } label: { Image(systemName: "chevron.right") }
-                    .help("下一个重叠组件（⌘⌥]）").accessibilityLabel("下一个重叠组件")
-            }.buttonStyle(.plain).font(.system(size: 10)).fixedSize()
-                .padding(7).background(.regularMaterial, in: RoundedRectangle(cornerRadius: 6))
-        }
-    }
-
     private var floatingTools: some View {
         HStack(spacing: 4) {
             toolGroup {
@@ -483,9 +476,7 @@ struct PreviewView: View {
     private func toolGroup<Content: View>(@ViewBuilder content: () -> Content) -> some View {
         HStack(spacing: 0, content: content)
             .frame(height: 30).padding(4)
-            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 10))
-            .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(.primary.opacity(0.08)))
-            .shadow(color: .black.opacity(0.08), radius: 6, y: 2)
+            .workspaceGlass()
     }
 
     private func toolButton(_ title: String, icon: String, active: Bool = false, action: @escaping () -> Void) -> some View {
@@ -510,7 +501,7 @@ struct PreviewView: View {
                         .buttonStyle(.plain).foregroundStyle(node.id == store.selectedNodeID ? .primary : .secondary)
                 }
             }.font(.system(size: 10)).padding(.horizontal, 12).frame(height: 29)
-        }.frame(height: 29)
+        }.defaultScrollAnchor(.trailing).frame(height: 29)
         .background(AppStyle.background)
         .overlay(alignment: .top) { Rectangle().fill(AppStyle.divider).frame(height: 1) }
     }

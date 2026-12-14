@@ -13,12 +13,12 @@ struct InspectorView: View {
     }
 
     @State private var expectedText = ""
-    @State private var selectedTab = Tab.state
+    @State private var selectedTab = Tab.basic
     @State private var expandedGroups: Set<NodeParameter.Group> = [.layout, .font, .modifier, .parameter, .attribute]
     var body: some View {
         VStack(spacing: 0) {
             HStack {
-                Text("组件属性").font(.system(size: 12, weight: .medium))
+                Text("组件属性").font(.headline)
                 Spacer()
                 Button { store.showRawJSON() } label: { Image(systemName: "curlybraces") }
                     .buttonStyle(.plain).help("查看节点、窗口、显示配置和完整原始 JSON")
@@ -129,6 +129,8 @@ struct InspectorView: View {
                     }.font(.system(size: 10)).foregroundStyle(.secondary).padding(.horizontal, 12).frame(height: 30)
                         .background(AppStyle.sidebar).overlay(alignment: .top) { Divider() }
                 }
+                Divider()
+                IssueEditor(store: store).frame(height: 136)
             } else {
                 EmptyState(icon: "cursorarrow", title: "未选中组件", subtitle: "点击截图或左侧组件树，查看组件边界和源码位置。")
             }
@@ -695,15 +697,12 @@ private struct PrimaryAttributes: View {
 
     private func attributeTile(_ label: String, swatch: ParameterColorSwatch? = nil, @ViewBuilder value: () -> some View) -> some View {
         HStack(spacing: 8) {
-            VStack(alignment: .leading, spacing: 5) {
-                Text(label).font(.caption).foregroundStyle(.secondary)
-                value()
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
+            Text(label).foregroundStyle(.secondary).fixedSize()
+            Spacer(minLength: 0)
+            value().multilineTextAlignment(.trailing)
             swatch
         }
-        .padding(9)
-        .background(.quaternary.opacity(0.55), in: RoundedRectangle(cornerRadius: 7))
+        .padding(.vertical, 3)
     }
 
     private func field(_ label: String, _ value: String) -> some View {

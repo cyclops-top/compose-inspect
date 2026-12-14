@@ -59,6 +59,11 @@ struct ComposeInspectApp: App {
                 Button("关闭当前工程") { toolchain.closeProject() }
                     .disabled(toolchain.androidProjectPath.isEmpty)
             }
+            CommandGroup(after: .sidebar) {
+                Toggle("组件树", isOn: $store.showsHierarchy).keyboardShortcut("1", modifiers: [.command, .option])
+                Toggle("组件属性", isOn: $store.showsInspector).keyboardShortcut("2", modifiers: [.command, .option])
+                Toggle("问题列表", isOn: $store.showsIssues).keyboardShortcut("3", modifiers: [.command, .option])
+            }
             CommandMenu("检查") {
                 Button(store.pickingColor ? "退出取色" : "取消选择") { store.handleEscape() }
                     .keyboardShortcut(.escape, modifiers: []).disabled(!store.pickingColor && store.selectedNodeID == nil)
