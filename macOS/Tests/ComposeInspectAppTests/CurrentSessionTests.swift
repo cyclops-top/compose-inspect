@@ -512,6 +512,26 @@ final class CurrentSessionTests: XCTestCase {
         XCTAssertEqual(store.selectedNodeID, "password")
     }
 
+    func testIssuePlaceholderContrastInBothAppearances() {
+        func luminance(_ channel: CGFloat) -> CGFloat {
+            channel <= 0.04045 ? channel / 12.92 : pow((channel + 0.055) / 1.055, 2.4)
+        }
+        for scheme in [ColorScheme.light, .dark] {
+            var previous: CGFloat = 0
+            for contrast in [ColorSchemeContrast.standard, .increased] {
+                let colors = IssueEditorColors(scheme: scheme, contrast: contrast)
+                let background = colors.background.redComponent
+                let alpha = colors.placeholder.alphaComponent
+                let hint = colors.placeholder.redComponent * alpha + background * (1 - alpha)
+                let ratio = (luminance(max(background, hint)) + 0.05) / (luminance(min(background, hint)) + 0.05)
+                XCTAssertGreaterThanOrEqual(ratio, 4.5)
+                XCTAssertGreaterThan(ratio, previous)
+                XCTAssertLessThan(alpha, 1)
+                previous = ratio
+            }
+        }
+    }
+
     @MainActor func testIssueEditorFocusAndResignKeepCurrentNode() async throws {
         _ = NSApplication.shared
         let store = WorkspaceStore()

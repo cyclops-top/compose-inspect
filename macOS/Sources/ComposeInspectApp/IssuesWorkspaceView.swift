@@ -84,7 +84,7 @@ struct IssueEditor: View {
                 ComponentTextEditor(component: key, text: store.description, register: { store.issueEditor = $0 }) { text, key in
                     store.edit(text, for: key, revision: revision)
                 }.id(revision)
-                    .background(.background, in: RoundedRectangle(cornerRadius: 6))
+                    .clipShape(RoundedRectangle(cornerRadius: 6))
                     .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(AppStyle.divider.opacity(0.6)))
                     .frame(minHeight: 60, maxHeight: .infinity)
                 HStack(spacing: 8) {

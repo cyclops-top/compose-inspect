@@ -2,6 +2,25 @@ import AppKit
 import ComposeInspectCore
 import SwiftUI
 
+// Resolve the editor against a standard text surface, independent of glass vibrancy.
+struct IssueEditorColors {
+    let background: NSColor
+    let text: NSColor
+    let placeholder: NSColor
+
+    init(scheme: ColorScheme, contrast: ColorSchemeContrast) {
+        let appearance = NSAppearance(named: scheme == .dark ? .darkAqua : .aqua)!
+        func resolve(_ color: NSColor) -> NSColor {
+            var resolved = color
+            appearance.performAsCurrentDrawingAppearance { resolved = color.usingColorSpace(.sRGB) ?? color }
+            return resolved
+        }
+        background = resolve(.textBackgroundColor)
+        text = resolve(.textColor)
+        placeholder = text.withAlphaComponent(contrast == .increased ? 0.82 : 0.64)
+    }
+}
+
 /// NSTextView keeps IME composition local. Only committed text is recorded in the ledger.
 struct ComponentTextEditor: NSViewRepresentable {
     let component: ComponentKey
@@ -26,8 +45,7 @@ struct ComponentTextEditor: NSViewRepresentable {
         scroll.documentView = editor
         editor.delegate = context.coordinator
         editor.font = .systemFont(ofSize: 12)
-        editor.textColor = .labelColor
-        editor.drawsBackground = false
+        editor.drawsBackground = true
         editor.isRichText = false
         editor.isAutomaticQuoteSubstitutionEnabled = false
         editor.isAutomaticDashSubstitutionEnabled = false
@@ -40,7 +58,15 @@ struct ComponentTextEditor: NSViewRepresentable {
     }
 
     func updateNSView(_ scroll: NSScrollView, context: Context) {
-        guard let editor = scroll.documentView as? NSTextView else { return }
+        guard let editor = scroll.documentView as? PromptTextView else { return }
+        let colors = IssueEditorColors(scheme: context.environment.colorScheme, contrast: context.environment.colorSchemeContrast)
+        if editor.backgroundColor != colors.background || editor.placeholderColor != colors.placeholder {
+            scroll.backgroundColor = colors.background
+            scroll.drawsBackground = true
+            editor.backgroundColor = colors.background
+            editor.textColor = colors.text
+            editor.placeholderColor = colors.placeholder
+        }
         let coordinator = context.coordinator
         if coordinator.component != component {
             // WorkspaceStore.select resigns the editor before changing components.
@@ -83,12 +109,14 @@ struct ComponentTextEditor: NSViewRepresentable {
 }
 
 @MainActor private final class PromptTextView: NSTextView {
+    var placeholderColor = NSColor.placeholderTextColor
+
     override func draw(_ dirtyRect: NSRect) {
         super.draw(dirtyRect)
         if string.isEmpty {
             let attributes: [NSAttributedString.Key: Any] = [
                 .font: font ?? NSFont.systemFont(ofSize: 12),
-                .foregroundColor: NSColor.placeholderTextColor,
+                .foregroundColor: placeholderColor,
             ]
             ("描述这个组件的问题或期望修改…" as NSString).draw(
                 at: NSPoint(x: textContainerInset.width + 5, y: textContainerInset.height), withAttributes: attributes)
