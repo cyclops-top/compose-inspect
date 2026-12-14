@@ -1,4 +1,3 @@
-import CoreText
 import ComposeInspectCore
 import AppKit
 import SwiftUI
@@ -20,6 +19,20 @@ struct HierarchyView: View {
                     Text("组件树").font(.headline)
                 }
                 Spacer()
+                if !showingLayers || store.snapshot.roots.count == 1 {
+                    Menu {
+                        Toggle("智能折叠", isOn: $store.smartFolding)
+                        Button("重新折叠包装层") { store.refoldWrappers() }
+                            .disabled(store.unfoldedNodeIDs.isEmpty)
+                        Divider()
+                        Button("聚焦所选子树") {
+                            if let id = store.selectedNodeID { store.focusTree(on: id) }
+                        }.disabled(store.selectedNodeID == nil || store.isCapturing)
+                        Button("返回完整树") { store.exitTreeFocus() }.disabled(store.treeFocusID == nil)
+                    } label: { Image(systemName: "ellipsis.circle") }
+                    .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+                    .help("智能折叠与子树聚焦").accessibilityLabel("组件树选项")
+                }
             }.padding(.horizontal, 14).frame(height: 35)
             if showingLayers && store.snapshot.roots.count > 1 {
                 layerList
@@ -127,7 +140,18 @@ struct HierarchyView: View {
             Button("正在搜索本次采集 · 恢复筛选") { store.searchesAllComponents = false }
                 .font(.caption)
         }
+        if let id = store.treeFocusID, let node = store.presentationIndex.byID[id] {
+            HStack(spacing: 8) {
+                Button { store.exitTreeFocus() } label: { Label("返回全部", systemImage: "chevron.left") }
+                    .buttonStyle(.link).fixedSize()
+                Text(node.shortName).font(.callout.weight(.medium)).lineLimit(1)
+                    .help(store.presentationIndex.path(to: id).map(\.shortName).joined(separator: " › "))
+                Spacer(minLength: 0)
+            }.padding(.horizontal, 12).padding(.bottom, 8)
+        }
         NativeHierarchyView(store: store)
+            .onDisappear { store.treeHoverID = nil }
+            .onChange(of: store.showsHierarchy) { if !store.showsHierarchy { store.treeHoverID = nil } }
             .overlay {
                 if store.searchMatches?.isEmpty == true {
                     VStack(spacing: 8) {
@@ -139,7 +163,7 @@ struct HierarchyView: View {
                 }
             }
         HStack(spacing: 5) {
-            Text("数字表示层级 · 根节点为 0").font(.system(size: 10))
+            Text("右侧数字为原始层级").font(.caption)
             Spacer()
         }.foregroundStyle(.tertiary).padding(12)
     }
@@ -153,7 +177,8 @@ struct NativeHierarchyView: NSViewRepresentable {
     func makeCoordinator() -> Coordinator { Coordinator(store: store) }
 
     func makeNSView(context: Context) -> NSScrollView {
-        let outline = NSOutlineView()
+        let outline = ComponentOutline()
+        outline.coordinator = context.coordinator
         let column = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("component"))
         column.resizingMask = []
         column.maxWidth = .greatestFiniteMagnitude
@@ -195,13 +220,15 @@ struct NativeHierarchyView: NSViewRepresentable {
         let node: InspectorNode
         var children: [Item] = []
         let hierarchyDepth: Int
+        let foldedIDs: [String]
+        var folded: Bool { !foldedIDs.isEmpty }
         let textWidth: CGFloat
-        init(node: InspectorNode, depth: Int) {
+        init(node: InspectorNode, depth: Int, foldedIDs: [String] = []) {
+            self.foldedIDs = foldedIDs
             self.node = node
             self.hierarchyDepth = depth
             let title = node.shortName + (node.label.map { " " + $0.replacingOccurrences(of: "\n", with: " ").replacingOccurrences(of: "\r", with: " ") } ?? "")
             textWidth = (title as NSString).size(withAttributes: [.font: NSFont.monospacedSystemFont(ofSize: 11, weight: .regular)]).width
-                + max(0, (String(depth) as NSString).size(withAttributes: [.font: NSFont.monospacedDigitSystemFont(ofSize: 9, weight: .regular)]).width + 4 - 14)
         }
     }
 
@@ -211,6 +238,12 @@ struct NativeHierarchyView: NSViewRepresentable {
         private var snapshotID: UUID?
         private var hiddenWindowIDs: Set<String> = []
         private var query = ""
+        private var focusID: String?
+        private var fullTreeOrigin: CGPoint?
+        private var folding = false
+        private var revealed: Set<String> = []
+        private var foldedIDs: Set<String> = []
+        private var menuNodeID: String?
         private var presentationRevision: UInt?
         private var roots: [Item] = []
         private var items: [String: Item] = [:]
@@ -228,21 +261,38 @@ struct NativeHierarchyView: NSViewRepresentable {
             synchronizing = true
             defer { synchronizing = false }
             let treeChanged = snapshotID != store.snapshot.id || presentationRevision != store.presentationRevision
-            let rebuilt = treeChanged || query != store.search || hiddenWindowIDs != store.hiddenWindowIDs
             let issues = Set(store.issues.filter { $0.component.snapshotID == store.snapshot.id }.map(\.component.nodeID))
             let issuesChanged = issues != issueNodeIDs
             issueNodeIDs = issues
+            let selectionChanged = selectionRevision != store.selectionRevision
+            let selectedFolded = store.selectedNodeID.map { foldedIDs.contains($0) } ?? false
+            let rebuilt = treeChanged || query != store.search || hiddenWindowIDs != store.hiddenWindowIDs
+                || focusID != store.treeFocusID || folding != store.smartFolding
+                || revealed != store.unfoldedNodeIDs || selectedFolded || !issues.isDisjoint(with: foldedIDs)
+            var restoreOrigin: CGPoint?
+            if snapshotID != store.snapshot.id {
+                fullTreeOrigin = nil
+            } else if focusID == nil && store.treeFocusID != nil {
+                fullTreeOrigin = outline.enclosingScrollView?.contentView.bounds.origin
+            } else if focusID != nil && store.treeFocusID == nil {
+                restoreOrigin = fullTreeOrigin
+                fullTreeOrigin = nil
+            }
             if rebuilt {
                 snapshotID = store.snapshot.id
                 hiddenWindowIDs = store.hiddenWindowIDs
                 query = store.search
+                focusID = store.treeFocusID
+                folding = store.smartFolding
+                revealed = store.unfoldedNodeIDs
+                foldedIDs.removeAll()
                 presentationRevision = store.presentationRevision
                 collapsedSearchItems.removeAll()
                 let index = store.presentationIndex
                 if treeChanged {
                     // Item identity and text measurements survive search edits.
                     items = Dictionary(uniqueKeysWithValues: index.nodes.map {
-                        ($0.id, Item(node: $0, depth: index.depths[$0.id] ?? 0))
+                        ($0.id, Item(node: $0, depth: store.snapshotIndex.depths[$0.id] ?? 0))
                     })
                 }
                 let visibleIDs = store.searchMatches
@@ -251,10 +301,14 @@ struct NativeHierarchyView: NSViewRepresentable {
                         visibleIDs?.contains($0.id) == false ? nil : items[$0.id]
                     }
                 }
-                roots = store.visibleRoots.compactMap { visibleIDs?.contains($0.id) == false ? nil : items[$0.id] }
+                if let focusID, let root = items[focusID] {
+                    roots = [root]
+                } else {
+                    roots = store.visibleRoots.compactMap { visibleIDs?.contains($0.id) == false ? nil : items[$0.id] }
+                }
+                if folding && query.isEmpty { foldChains(protecting: store.selectedNodeID) }
                 outline.reloadData()
             }
-            let selectionChanged = selectionRevision != store.selectionRevision
             if selectionChanged && !query.isEmpty {
                 collapsedSearchItems.subtract(store.path.map(\.id))
             }
@@ -262,6 +316,11 @@ struct NativeHierarchyView: NSViewRepresentable {
                 for root in roots { synchronizeExpansion(root, outline: outline) }
                 expandedIDs = store.expandedNodes
                 updateContentWidth()
+            }
+            if let restoreOrigin, let scroll = outline.enclosingScrollView {
+                outline.layoutSubtreeIfNeeded()
+                scroll.contentView.scroll(to: restoreOrigin)
+                scroll.reflectScrolledClipView(scroll.contentView)
             }
             let selectedItem = store.selectedNodeID.flatMap { items[$0] }
             let row = selectedItem.map { outline.row(forItem: $0) } ?? -1
@@ -285,6 +344,62 @@ struct NativeHierarchyView: NSViewRepresentable {
             }
         }
 
+        // Project single-child runs onto temporary rows. Real items keep their IDs,
+        // so the inspector, hit testing, and copied paths never see synthetic nodes.
+        private func foldChains(protecting selectedID: String?) {
+            let wrappers: Set<String> = ["Box", "Content", "Layout", "AndroidViewHolder", "AnimatedContent",
+                "AnimatedContentImpl", "AnimatedEnterExitImpl", "NavDisplay", "MultiMeasureLayout"]
+            func canFold(_ item: Item) -> Bool {
+                let node = item.node
+                return item.children.count == 1 && node.id != selectedID && !revealed.contains(node.id)
+                    && !issueNodeIDs.contains(node.id) && (node.label ?? "").isEmpty
+                    && node.clickTargetID == nil && !node.isClickable
+                    && (wrappers.contains(node.shortName) || node.isVirtualLayoutGroup)
+            }
+            var pending = roots
+            while let parent = pending.popLast() {
+                for index in parent.children.indices {
+                    let first = parent.children[index]
+                    var cursor = first
+                    var ids: [String] = []
+                    while canFold(cursor) {
+                        ids.append(cursor.node.id)
+                        cursor = cursor.children[0]
+                    }
+                    if ids.count >= 2 {
+                        let group = Item(node: first.node, depth: first.hierarchyDepth, foldedIDs: ids)
+                        group.children = [cursor]
+                        parent.children[index] = group
+                        foldedIDs.formUnion(ids)
+                    }
+                    pending.append(cursor)
+                }
+            }
+        }
+
+        func hover(_ item: Item?) {
+            let id = item.flatMap { $0.folded ? nil : $0.node.id }
+            if store.treeHoverID != id { store.treeHoverID = id }
+        }
+
+        func menu(for item: Item) -> NSMenu {
+            let menu = NSMenu()
+            menuNodeID = item.node.id
+            let focus = menu.addItem(withTitle: "聚焦此子树", action: #selector(focusBranch), keyEquivalent: "")
+            focus.target = self
+            focus.isEnabled = !store.isCapturing
+            if focusID != nil {
+                menu.addItem(withTitle: "返回完整树", action: #selector(exitFocus), keyEquivalent: "").target = self
+            }
+            menu.autoenablesItems = false
+            return menu
+        }
+
+        @objc private func focusBranch() {
+            if let id = menuNodeID { store.focusTree(on: id) }
+        }
+        @objc private func exitFocus() { store.exitTreeFocus() }
+
         private func revealSelection(_ item: Item, row: Int, viewport: CGRect) {
             guard let outline, let scroll = outline.enclosingScrollView else { return }
             outline.layoutSubtreeIfNeeded()
@@ -293,9 +408,9 @@ struct NativeHierarchyView: NSViewRepresentable {
             var right = left + 24 + item.textWidth
             if let cell = outline.view(atColumn: 0, row: row, makeIfNecessary: true) as? HierarchyNodeCellView {
                 cell.layoutSubtreeIfNeeded()
-                left = cell.depthLabel.convert(cell.depthLabel.bounds, to: outline).minX
                 if let label = cell.textField {
-                    right = label.convert(label.bounds, to: outline).minX + label.attributedStringValue.size().width + 4
+                    left = label.convert(label.bounds, to: outline).minX
+                    right = left + label.attributedStringValue.size().width + 42
                 }
             }
             let disclosure = outline.frameOfOutlineCell(atRow: row)
@@ -309,7 +424,7 @@ struct NativeHierarchyView: NSViewRepresentable {
 
         private func synchronizeExpansion(_ item: Item, outline: NSOutlineView) {
             guard !item.children.isEmpty else { return }
-            let expanded = query.isEmpty ? store.expandedNodes.contains(item.node.id) : !collapsedSearchItems.contains(item.node.id)
+            let expanded = query.isEmpty ? (item.folded || store.expandedNodes.contains(item.node.id)) : !collapsedSearchItems.contains(item.node.id)
             if expanded {
                 if !outline.isItemExpanded(item) { outline.expandItem(item) }
                 for child in item.children { synchronizeExpansion(child, outline: outline) }
@@ -318,6 +433,7 @@ struct NativeHierarchyView: NSViewRepresentable {
 
         private func updateContentWidth() {
             guard let outline, let scroll = outline.enclosingScrollView as? HierarchyScrollView else { return }
+            (outline as? ComponentOutline)?.refreshHover()
             var width: CGFloat = 0
             for row in 0..<outline.numberOfRows {
                 guard let item = outline.item(atRow: row) as? Item else { continue }
@@ -354,31 +470,13 @@ struct NativeHierarchyView: NSViewRepresentable {
             else {
                 cell = HierarchyNodeCellView()
                 cell.identifier = identifier
-                let depthLabel = cell.depthLabel
-                depthLabel.translatesAutoresizingMaskIntoConstraints = false
-                depthLabel.font = .monospacedDigitSystemFont(ofSize: 9, weight: .regular)
-                depthLabel.textColor = .tertiaryLabelColor
-                depthLabel.alignment = .center
-                depthLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
                 let label = NSTextField(labelWithString: "")
-                label.translatesAutoresizingMaskIntoConstraints = false
                 label.lineBreakMode = .byTruncatingTail
                 label.maximumNumberOfLines = 1
                 label.usesSingleLineMode = true
-                label.cell?.wraps = false
-                label.cell?.isScrollable = true
-                label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-                cell.addSubview(depthLabel); cell.addSubview(label)
+                cell.addSubview(label)
+                cell.addSubview(cell.depthLabel)
                 cell.textField = label
-                NSLayoutConstraint.activate([
-                    depthLabel.leadingAnchor.constraint(equalTo: cell.leadingAnchor, constant: 2),
-                    cell.depthWidth,
-                    depthLabel.heightAnchor.constraint(equalToConstant: 14),
-                    depthLabel.centerYAnchor.constraint(equalTo: cell.centerYAnchor),
-                    label.leadingAnchor.constraint(equalTo: depthLabel.trailingAnchor, constant: 5),
-                    label.trailingAnchor.constraint(equalTo: cell.trailingAnchor, constant: -6),
-                    label.centerYAnchor.constraint(equalTo: cell.centerYAnchor),
-                ])
             }
             configure(cell, for: item)
             return cell
@@ -386,10 +484,21 @@ struct NativeHierarchyView: NSViewRepresentable {
 
         private func configure(_ cell: HierarchyNodeCellView, for item: Item) {
             let node = item.node
+            cell.needsLayout = true
+            if item.folded {
+                let names = item.foldedIDs.compactMap { items[$0]?.node.shortName }
+                let title = "···  \(names.count) 层"
+                cell.depthLabel.stringValue = ""
+                cell.depthLabel.toolTip = nil
+                cell.textField?.attributedStringValue = NSAttributedString(string: title, attributes: [
+                    .foregroundColor: NSColor.controlAccentColor, .font: NSFont.systemFont(ofSize: 12, weight: .medium)
+                ])
+                cell.toolTip = "点击展开：" + names.joined(separator: " › ")
+                cell.setAccessibilityLabel("展开 \(names.count) 层包装组件")
+                return
+            }
             cell.depthLabel.stringValue = String(item.hierarchyDepth)
-            cell.depthWidth.constant = max(14, ceil(cell.depthLabel.intrinsicContentSize.width) + 4)
-            cell.depthLabel.toolTip = "层级 \(item.hierarchyDepth)"
-            cell.depthLabel.setAccessibilityLabel("层级 \(item.hierarchyDepth)")
+            cell.depthLabel.toolTip = "原始层级 \(item.hierarchyDepth)"
             let text = NSMutableAttributedString(string: node.shortName, attributes: [.font: NSFont.monospacedSystemFont(ofSize: 11, weight: .regular)])
             if let label = node.label {
                 let singleLine = label.replacingOccurrences(of: "\n", with: " ").replacingOccurrences(of: "\r", with: " ")
@@ -406,7 +515,11 @@ struct NativeHierarchyView: NSViewRepresentable {
         func outlineViewSelectionDidChange(_ notification: Notification) {
             guard !synchronizing, let outline, outline.selectedRow >= 0,
                   let item = outline.item(atRow: outline.selectedRow) as? Item else { return }
-            store.select(item.node.id)
+            if item.folded {
+                store.revealWrappers(item.foldedIDs)
+            } else {
+                store.select(item.node.id)
+            }
             outline.window?.makeFirstResponder(outline)
         }
 
@@ -424,6 +537,7 @@ struct NativeHierarchyView: NSViewRepresentable {
         }
         func outlineViewItemDidCollapse(_ notification: Notification) {
             guard !synchronizing, let item = notification.userInfo?["NSObject"] as? Item else { return }
+            if item.folded { store.revealWrappers(item.foldedIDs); return }
             store.expandedNodes.remove(item.node.id)
             if !query.isEmpty { collapsedSearchItems.insert(item.node.id) }
             updateContentWidth()
@@ -431,37 +545,80 @@ struct NativeHierarchyView: NSViewRepresentable {
     }
 }
 
-private final class HierarchyDepthLabel: NSTextField {
-    override func draw(_ dirtyRect: NSRect) {
-        // Center the visible digit outlines rather than NSTextField's baseline box.
-        if let context = NSGraphicsContext.current?.cgContext {
-            let text = NSAttributedString(string: stringValue, attributes: [
-                .font: font ?? NSFont.monospacedDigitSystemFont(ofSize: 9, weight: .regular),
-                .foregroundColor: textColor ?? NSColor.tertiaryLabelColor,
-            ])
-            let line = CTLineCreateWithAttributedString(text)
-            let inkBounds = CTLineGetBoundsWithOptions(line, .useGlyphPathBounds)
-            context.saveGState()
-            if isFlipped {
-                context.translateBy(x: 0, y: bounds.height)
-                context.scaleBy(x: 1, y: -1)
-            }
-            context.textMatrix = .identity
-            context.textPosition = CGPoint(x: bounds.midX - inkBounds.midX,
-                                           y: bounds.midY - inkBounds.midY)
-            CTLineDraw(line, context)
-            context.restoreGState()
+private final class ComponentOutline: NSOutlineView {
+    weak var coordinator: NativeHierarchyView.Coordinator?
+    private var tracking: NSTrackingArea?
+    private var pointerInside = false
+    private var refreshScheduled = false
+
+    // Scrolling and expansion can change the row under a stationary pointer.
+    func refreshHover() {
+        guard pointerInside, !refreshScheduled else { return }
+        refreshScheduled = true
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            self.refreshScheduled = false
+            guard self.pointerInside, let window = self.window, window.isKeyWindow,
+                  !self.isHiddenOrHasHiddenAncestor else { return }
+            let point = self.convert(window.mouseLocationOutsideOfEventStream, from: nil)
+            let row = self.visibleRect.contains(point) ? self.row(at: point) : -1
+            self.coordinator?.hover(row < 0 ? nil : self.item(atRow: row) as? NativeHierarchyView.Item)
         }
-        NSColor.tertiaryLabelColor.setStroke()
-        let border = NSBezierPath(roundedRect: bounds.insetBy(dx: 0.5, dy: 0.5), xRadius: 3, yRadius: 3)
-        border.lineWidth = 1
-        border.stroke()
+    }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let tracking { removeTrackingArea(tracking) }
+        let area = NSTrackingArea(rect: .zero, options: [.inVisibleRect, .activeInKeyWindow,
+            .mouseEnteredAndExited, .mouseMoved], owner: self)
+        tracking = area
+        addTrackingArea(area)
+    }
+
+    private func item(at event: NSEvent) -> NativeHierarchyView.Item? {
+        let index = row(at: convert(event.locationInWindow, from: nil))
+        return index < 0 ? nil : item(atRow: index) as? NativeHierarchyView.Item
+    }
+
+    override func mouseEntered(with event: NSEvent) {
+        pointerInside = true
+        coordinator?.hover(item(at: event))
+    }
+    override func mouseMoved(with event: NSEvent) {
+        super.mouseMoved(with: event)
+        coordinator?.hover(item(at: event))
+    }
+    override func mouseExited(with event: NSEvent) {
+        pointerInside = false
+        coordinator?.hover(nil)
+    }
+
+    override func menu(for event: NSEvent) -> NSMenu? {
+        guard let item = item(at: event), !item.folded else { return nil }
+        return coordinator?.menu(for: item)
     }
 }
 
 private final class HierarchyNodeCellView: NSTableCellView {
-    let depthLabel = HierarchyDepthLabel(labelWithString: "")
-    lazy var depthWidth = depthLabel.widthAnchor.constraint(equalToConstant: 14)
+    let depthLabel: NSTextField = {
+        let field = NSTextField(labelWithString: "")
+        field.font = .monospacedDigitSystemFont(ofSize: 10, weight: .regular)
+        field.textColor = .secondaryLabelColor
+        field.alignment = .right
+        field.setAccessibilityElement(false)
+        return field
+    }()
+
+    override func layout() {
+        super.layout()
+        guard let label = textField else { return }
+        // Keep the depth at the viewport edge even when another branch is much wider.
+        let trailing = max(0, visibleRect.maxX - 8)
+        let width = min(trailing, max(24, depthLabel.intrinsicContentSize.width))
+        depthLabel.frame = CGRect(x: trailing - width, y: floor((bounds.height - 14) / 2), width: width, height: 14)
+        label.frame = CGRect(x: 2, y: floor((bounds.height - 16) / 2),
+                             width: max(0, trailing - width - 8), height: 16)
+    }
 }
 
 /// Draw in the row so the guides remain visible over AppKit's selection background.
@@ -514,6 +671,20 @@ final class HierarchyRowView: NSTableRowView {
 /// Keep the document as wide as the longest indented row, while filling a wider viewport.
 private final class HierarchyScrollView: NSScrollView {
     var contentWidth: CGFloat = 0
+    private var lastRightEdge: CGFloat = -1
+
+    override func reflectScrolledClipView(_ clip: NSClipView) {
+        super.reflectScrolledClipView(clip)
+        guard let outline = documentView as? ComponentOutline else { return }
+        outline.refreshHover()
+        let edge = clip.bounds.maxX
+        guard edge != lastRightEdge else { return }
+        lastRightEdge = edge
+        let rows = outline.rows(in: outline.visibleRect)
+        for row in rows.location..<(rows.location + rows.length) {
+            outline.view(atColumn: 0, row: row, makeIfNecessary: false)?.needsLayout = true
+        }
+    }
     override func tile() {
         super.tile()
         guard let outline = documentView as? NSOutlineView, let column = outline.tableColumns.first else { return }

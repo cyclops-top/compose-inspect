@@ -230,6 +230,7 @@ struct PreviewView: View {
             let hovered = !pickingColor && !panning && store.canPickImage ? hoverPoint.flatMap {
                 store.visibleCandidates(at: $0, mapper: mapper).first
             } : nil
+            let treeHover = store.treeHoverID.flatMap { store.presentationIndex.byID[$0] }
             let measurement = measurement(to: hovered)
             ZStack(alignment: .topLeading) {
                 AppStyle.canvas
@@ -255,7 +256,7 @@ struct PreviewView: View {
                                 let shape = ComponentStyleDrawing.outlineShape(style: node.style, bounds: node.bounds)
                                 return ComponentStyleDrawing.path(in: mapper.display(node.bounds), shape: shape, scale: mapper.scale)
                             }
-                            if let hovered, hovered.id != store.selectedNodeID {
+                            if let hovered = treeHover ?? hovered, hovered.id != store.selectedNodeID {
                                 context.stroke(outline(for: hovered), with: .color(.orange),
                                                style: StrokeStyle(lineWidth: 1.5, dash: [4, 3]))
                             }

@@ -1,4 +1,5 @@
 import AppKit
+import SwiftUI
 import XCTest
 @testable import ComposeInspectApp
 @testable import ComposeInspectCore
@@ -144,4 +145,119 @@ final class AsyncCaptureTests: XCTestCase {
         for (before, after) in zip(children, restored.children) { XCTAssertTrue(before === after) }
     }
 
+
+    func testSmartTreeProjectionFocusAndHoverPreserveRealPath() async throws {
+        _ = NSApplication.shared
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let store = WorkspaceStore(filterDefaults: defaults)
+        let bounds = CGRect(x: 0, y: 0, width: 80, height: 80)
+        func node(_ id: String, _ name: String, label: String? = nil, children: [InspectorNode] = []) -> InspectorNode {
+            InspectorNode(id: id, rawID: 1, name: name, label: label, bounds: bounds, children: children)
+        }
+        let leaf = node("leaf", "Text", label: "标题")
+        var branch = node("label", "Box", label: "有标签", children: [leaf])
+        for i in (1...32).reversed() {
+            branch = node("box\(i)", "Box", children: [branch])
+        }
+        let root = node("root", "HomeScreen", children: [branch, node("other", "Other")])
+        let snapshot = InspectorSnapshot(packageName: "test", deviceName: "test", pixelSize: bounds.size, roots: [root])
+        try await store.applyCapture(CapturedSnapshot(snapshot: snapshot, imageData: try capture().imageData))
+        store.searchesAllComponents = true
+        let coordinator = NativeHierarchyView.Coordinator(store: store)
+        let outline = NSOutlineView(frame: NSRect(x: 0, y: 0, width: 300, height: 350))
+        let column = NSTableColumn(identifier: .init("node"))
+        outline.addTableColumn(column)
+        outline.outlineTableColumn = column
+        outline.dataSource = coordinator
+        outline.delegate = coordinator
+        coordinator.outline = outline
+        func sync() { coordinator.synchronize(store: store) }
+        func item(_ row: Int) throws -> NativeHierarchyView.Item {
+            try XCTUnwrap(outline.item(atRow: row) as? NativeHierarchyView.Item)
+        }
+        store.select("leaf")
+        sync()
+        let path = store.path.map(\.id)
+        let locator = store.currentText
+        XCTAssertEqual(try item(1).foldedIDs.count, 32)
+        XCTAssertEqual(try item(2).node.id, "label")
+        XCTAssertEqual(try item(3).hierarchyDepth, 34)
+        coordinator.hover(try item(2))
+        XCTAssertEqual(store.treeHoverID, "label")
+        XCTAssertEqual(store.selectedNodeID, "leaf")
+        XCTAssertEqual(store.currentText, locator)
+        coordinator.hover(nil)
+        XCTAssertNil(store.treeHoverID)
+        store.focusTree(on: "label")
+        sync()
+        XCTAssertEqual(try item(0).node.id, "label")
+        XCTAssertEqual(try item(0).hierarchyDepth, 33)
+        XCTAssertEqual(outline.numberOfRows, 2)
+        store.select("leaf")
+        XCTAssertEqual(store.path.map(\.id), path)
+        XCTAssertEqual(store.currentText, locator)
+        store.select("other")
+        XCTAssertNil(store.treeFocusID)
+        sync()
+        store.select("box16")
+        sync()
+        XCTAssertEqual(try item(outline.selectedRow).node.id, "box16")
+        XCTAssertFalse(try item(outline.selectedRow).folded)
+        store.search = "标题"
+        sync()
+        XCTAssertEqual(try item(1).node.id, "box1")
+        XCTAssertFalse(try item(1).folded)
+        store.search = ""
+        store.select("leaf")
+        sync()
+        outline.selectRowIndexes(IndexSet(integer: 1), byExtendingSelection: false)
+        sync()
+        XCTAssertFalse(try item(1).folded)
+        XCTAssertEqual(store.selectedNodeID, "leaf")
+        XCTAssertEqual(try item(outline.selectedRow).hierarchyDepth, 34)
+        store.smartFolding = false
+        sync()
+        XCTAssertTrue(store.unfoldedNodeIDs.isEmpty)
+        XCTAssertFalse(try item(1).folded)
+    }
+
+    func testDepthStaysAtRightEdgeWhenScrollingLongNames() async throws {
+        let store = store()
+        let bounds = CGRect(x: 0, y: 0, width: 100, height: 100)
+        let leaf = InspectorNode(id: "child", rawID: 2, name: String(repeating: "LongName", count: 12), bounds: bounds)
+        let root = InspectorNode(id: "root", rawID: 1, name: "Root", bounds: bounds, children: [leaf])
+        let snapshot = InspectorSnapshot(packageName: "test", deviceName: "test", pixelSize: bounds.size, roots: [root])
+        try await store.applyCapture(CapturedSnapshot(snapshot: snapshot, imageData: try capture().imageData))
+        store.searchesAllComponents = true
+        let host = NSHostingController(rootView: NativeHierarchyView(store: store))
+        let window = NSWindow(contentViewController: host)
+        window.setContentSize(NSSize(width: 280, height: 240))
+        defer { window.orderOut(nil) }
+        host.view.layoutSubtreeIfNeeded()
+        func findOutline(_ view: NSView) -> NSOutlineView? {
+            if let outline = view as? NSOutlineView { return outline }
+            for child in view.subviews {
+                if let found = findOutline(child) { return found }
+            }
+            return nil
+        }
+        let outline = try XCTUnwrap(findOutline(host.view))
+        let scroll = try XCTUnwrap(outline.enclosingScrollView)
+        func edge(_ row: Int) throws -> CGFloat {
+            let cell = try XCTUnwrap(outline.view(atColumn: 0, row: row, makeIfNecessary: true))
+            cell.layoutSubtreeIfNeeded()
+            let depth = try XCTUnwrap(cell.subviews.compactMap { $0 as? NSTextField }.first { $0.stringValue == String(row) })
+            return depth.convert(depth.bounds, to: scroll).maxX
+        }
+        let original = try edge(0)
+        XCTAssertEqual(try edge(1), original, accuracy: 1)
+        XCTAssertGreaterThan(original, scroll.contentSize.width - 32)
+        scroll.contentView.scroll(to: CGPoint(x: 90, y: 0))
+        scroll.reflectScrolledClipView(scroll.contentView)
+        XCTAssertGreaterThan(scroll.contentView.bounds.minX, 0)
+        XCTAssertEqual(try edge(0), original, accuracy: 1)
+        XCTAssertEqual(try edge(1), original, accuracy: 1)
+    }
 }

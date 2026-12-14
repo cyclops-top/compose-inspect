@@ -397,7 +397,7 @@ private struct Page3DPreview: View {
     @State private var resetRequest = 0
 
     private var selectionPath: [String] {
-        guard let id = store.selectedNodeID else { return [] }
+        guard let id = store.treeHoverID ?? store.selectedNodeID else { return [] }
         return store.presentationIndex.path(to: id).map(\.id)
     }
 

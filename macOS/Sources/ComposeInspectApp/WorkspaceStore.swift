@@ -134,6 +134,7 @@ final class WorkspaceStore {
         } else {
             presentationIndex = base
         }
+        validateTreeScope()
         updateSearchMatches()
         imageHitCycle.reset(); hitCandidates = []
         if let selected = selectedNodeID, presentationIndex.byID[selected] == nil { clearSelection() }
@@ -144,8 +145,51 @@ final class WorkspaceStore {
     private(set) var selectedNodeID: String?
     private(set) var selectionRevision: UInt = 0
     var expandedNodes: Set<String> = []
+    var smartFolding: Bool {
+        didSet {
+            filterDefaults.set(smartFolding, forKey: "tree.smartFolding")
+            unfoldedNodeIDs.removeAll()
+        }
+    }
+    private(set) var unfoldedNodeIDs: Set<String> = []
+    private(set) var treeFocusID: String?
+    var treeHoverID: String?
+
+    private func validateTreeScope() {
+        treeHoverID = nil
+        if let treeFocusID, presentationIndex.byID[treeFocusID] == nil || !isInVisibleWindow(treeFocusID) {
+            exitTreeFocus()
+        }
+    }
+
+    func revealWrappers(_ ids: [String]) {
+        unfoldedNodeIDs.formUnion(ids)
+        expandedNodes.formUnion(ids)
+    }
+
+    func refoldWrappers() {
+        unfoldedNodeIDs.removeAll()
+    }
+
+    func focusTree(on id: String) {
+        guard !isCapturing, presentationIndex.byID[id] != nil, isInVisibleWindow(id) else { return }
+        search = ""
+        guard presentationIndex.byID[id] != nil else { return }
+        select(id)
+        treeFocusID = id
+        treeHoverID = nil
+        expandedNodes.insert(id)
+    }
+
+    func exitTreeFocus() {
+        treeFocusID = nil
+        treeHoverID = nil
+        expandedNodes.formUnion(path.dropLast().map(\.id))
+    }
+
     var search = "" {
         didSet {
+            if !search.isEmpty && treeFocusID != nil { exitTreeFocus() }
             if search.isEmpty && searchesAllComponents { searchesAllComponents = false }
             else { updateSearchMatches() }
         }
@@ -219,6 +263,7 @@ final class WorkspaceStore {
             return
         }
         hiddenWindowIDs = hidden
+        validateTreeScope()
         updateSearchMatches()
         imageHitCycle.reset()
         hitCandidates = []
@@ -260,6 +305,7 @@ final class WorkspaceStore {
 
     init(filterDefaults: UserDefaults = .standard) {
         self.filterDefaults = filterDefaults
+        smartFolding = filterDefaults.object(forKey: "tree.smartFolding") as? Bool ?? true
         if let stored = filterDefaults.stringArray(forKey: "captureDetailSelection") {
             captureDetails = Set(stored.compactMap(CaptureDetail.init(rawValue:)))
         } else {
@@ -364,6 +410,9 @@ final class WorkspaceStore {
         guard snapshotIndex.byID[nodeID] != nil else { return }
         hitCandidates = []
         if !search.isEmpty, let visible = presentationIndex.byID[nodeID], !visible.matches(search) { search = "" }
+        if let treeFocusID, !presentationIndex.path(to: nodeID).contains(where: { $0.id == treeFocusID }) {
+            exitTreeFocus()
+        }
         selectionRevision &+= 1
         guard selectedNodeID != nodeID || !isInVisibleWindow(nodeID) else { return }
         // Commit IME text to the old component, then retire its editor before switching.
@@ -763,6 +812,8 @@ final class WorkspaceStore {
         discardCaptureIssues()
         cancelFilterIndexes()
         rawPresentation = nil
+        treeFocusID = nil
+        unfoldedNodeIDs.removeAll()
         snapshot = captured.snapshot
         screenImage = newImage
         windowImages = pairedImages
