@@ -38,7 +38,7 @@ struct IssuesWorkspaceView: View {
             }
         }.background(AppStyle.sidebar)
             .overlay(alignment: .bottomTrailing) {
-                copyButton("复制全部 \(store.issues.count) 条", icon: "square.stack", help: "复制全部问题（⌘⇧C）", disabled: store.issues.isEmpty) { store.copyAllIssues() }
+                copyButton("复制全部 \(store.issues.count) 条", icon: "square.stack", copied: store.copiedTarget == .all, help: "复制全部问题（⌘⇧C）", disabled: store.issues.isEmpty) { store.copyAllIssues() }
             }
     }
 
@@ -48,22 +48,23 @@ struct IssuesWorkspaceView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background(.quaternary.opacity(0.15)).accessibilityLabel("AI 定位文本预览")
             .overlay(alignment: .bottomTrailing) {
-                copyButton("复制当前组件", icon: "doc.on.doc", help: "复制当前组件的 AI 定位信息（⌘⌥C）", disabled: text.isEmpty) {
+                copyButton("复制当前组件", icon: "doc.on.doc", copied: store.copiedTarget == .current, help: "复制当前组件的 AI 定位信息（⌘⌥C）", disabled: text.isEmpty) {
                     store.copyCurrentLocator()
                 }
             }
     }
 
-    private func copyButton(_ title: String, icon: String, help: String, disabled: Bool, action: @escaping () -> Void) -> some View {
+    private func copyButton(_ title: String, icon: String, copied: Bool, help: String, disabled: Bool, action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            Label(title, systemImage: icon).labelStyle(.iconOnly)
-                .font(.system(size: 14)).frame(width: 32, height: 32)
-                .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 9))
-                .overlay { RoundedRectangle(cornerRadius: 9).strokeBorder(AppStyle.divider.opacity(0.6)) }
-                .shadow(color: .black.opacity(0.12), radius: 5, y: 2)
-        }.buttonStyle(.plain).disabled(disabled)
-            .help(help).accessibilityLabel(title)
-            .padding(12)
+            CopyLabel(title: title, icon: icon, copied: copied)
+                .labelStyle(.iconOnly)
+        }
+        .buttonStyle(.bordered)
+        .buttonBorderShape(.circle)
+        .controlSize(.regular)
+        .disabled(disabled)
+        .help(help)
+        .padding(12)
     }
 
 }
@@ -89,12 +90,12 @@ struct IssueEditor: View {
                     .frame(minHeight: 60, maxHeight: .infinity)
                 HStack(spacing: 8) {
                     Button { store.copyCurrentLocator() } label: {
-                        Label("复制当前", systemImage: store.copiedTarget == .current ? "checkmark" : "doc.on.doc")
+                        CopyLabel(title: "复制当前", icon: "doc.on.doc", copied: store.copiedTarget == .current)
                     }
-                    .buttonStyle(.borderedProminent)
+                    .buttonStyle(.bordered)
                     .help("复制当前组件、已选参数和描述（⌘⌥C）")
                     Button { store.copyAllIssues() } label: {
-                        Label("复制全部 (\(store.issues.count))", systemImage: store.copiedTarget == .all ? "checkmark" : "square.stack")
+                        CopyLabel(title: "复制全部 (\(store.issues.count))", icon: "square.stack", copied: store.copiedTarget == .all)
                     }
                     .disabled(store.issues.isEmpty)
                     .help("复制全部已记录的问题（⌘⇧C）")
@@ -209,4 +210,29 @@ private final class IssueHoverTrackingView: NSView {
     }
     override func mouseEntered(with event: NSEvent) { changed(true) }
     override func mouseExited(with event: NSEvent) { changed(false) }
+}
+
+struct CopyLabel: View {
+    let title: String
+    let icon: String
+    let copied: Bool
+
+    var body: some View {
+        Label {
+            Text(title)
+        } icon: {
+            // Only the original symbol participates in layout, including during reset.
+            Image(systemName: icon)
+                .opacity(copied ? 0 : 1)
+                .overlay {
+                    if copied {
+                        Image(systemName: "checkmark")
+                            .fontWeight(.semibold)
+                            .foregroundStyle(Color.accentColor)
+                    }
+                }
+        }
+        .accessibilityLabel(title)
+        .accessibilityValue(copied ? "已复制" : "")
+    }
 }

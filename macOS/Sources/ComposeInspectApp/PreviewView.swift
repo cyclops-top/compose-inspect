@@ -253,8 +253,7 @@ struct PreviewView: View {
                         }
                         Canvas { context, size in
                             func outline(for node: InspectorNode) -> Path {
-                                let shape = ComponentStyleDrawing.outlineShape(style: node.style, bounds: node.bounds)
-                                return ComponentStyleDrawing.path(in: mapper.display(node.bounds), shape: shape, scale: mapper.scale)
+                                ComponentStyleDrawing.outline(for: node, in: mapper.display(node.selectionBounds), scale: mapper.scale)
                             }
                             if let hovered = treeHover ?? hovered, hovered.id != store.selectedNodeID {
                                 context.stroke(outline(for: hovered), with: .color(.orange),
@@ -262,7 +261,7 @@ struct PreviewView: View {
                             }
                             if store.canPickImage, let node = store.highlightedNode,
                                store.isInVisibleWindow(node.id) {
-                                let rect = mapper.display(node.bounds)
+                                let rect = mapper.display(node.selectionBounds)
                                 let selection = outline(for: node)
                                 context.fill(selection, with: .color(.accentColor.opacity(0.08)))
                                 context.stroke(selection, with: .color(.accentColor), lineWidth: 1.5)
@@ -406,7 +405,7 @@ struct PreviewView: View {
     private func measurement(to hovered: InspectorNode?) -> ComponentMeasurement? {
         guard commandHeld, let hovered, let selected = store.highlightedNode, selected.id != hovered.id,
               store.isInVisibleWindow(selected.id), store.isInVisibleWindow(hovered.id) else { return nil }
-        return ComponentMeasurement(from: selected.bounds, to: hovered.bounds,
+        return ComponentMeasurement(from: selected.selectionBounds, to: hovered.selectionBounds,
                                     selectedDensity: selected.style?.density, hoveredDensity: hovered.style?.density,
                                     displayDensity: store.snapshot.captureMetadata?.displayDensity)
     }
@@ -539,24 +538,13 @@ struct PreviewView: View {
 
 struct ComponentWireframeOutline: Hashable {
     let bounds: CGRect
-    let kind: String
-    var commands: [ComponentStyle.Shape.Command]?
-    var evenOdd: Bool?
-    let radii: [Double]
+    let shapes: [ComponentStyle.Shape]
 
     init(_ node: InspectorNode) {
-        bounds = node.bounds
-        if let shape = ComponentStyleDrawing.outlineShape(style: node.style, bounds: bounds),
-           ["cut", "rounded", "path"].contains(shape.kind) {
-            commands = shape.commands
-            evenOdd = shape.evenOdd
-            kind = shape.kind
-            radii = [shape.topLeft, shape.topRight, shape.bottomLeft, shape.bottomRight]
-        } else {
-            kind = "rectangle"
-            radii = []
-        }
+        bounds = node.selectionBounds
+        shapes = ComponentStyleDrawing.outlineShapes(style: node.style, bounds: bounds)
     }
+
 }
 
 /// Static bounds have no dependency on selection or parameter data. Selecting a row updates only
@@ -581,21 +569,18 @@ private struct ComponentWireframes: View, Equatable {
     var body: some View {
         let mapper = CoordinateMapper(imageSize: imageSize, canvasSize: canvasSize, zoom: zoom, pan: pan)
         var seen = Set<ComponentWireframeOutline>()
-        let outlines = nodes.filter { node in
-            !node.bounds.isEmpty && seen.insert(ComponentWireframeOutline(node)).inserted
+        let outlines = nodes.map(ComponentWireframeOutline.init).filter {
+            !$0.bounds.isEmpty && seen.insert($0).inserted
         }
         let path = Path { path in
-            for node in outlines {
-                path.addPath(ComponentStyleDrawing.path(in: mapper.display(node.bounds),
-                    shape: ComponentStyleDrawing.outlineShape(style: node.style, bounds: node.bounds), scale: mapper.scale))
+            for outline in outlines {
+                path.addPath(ComponentStyleDrawing.outline(in: mapper.display(outline.bounds),
+                    shapes: outline.shapes, scale: mapper.scale))
             }
         }
         let corners = Path { path in
-            for node in outlines {
-                // Right-angle corner marks would obscure a measured rounded outline.
-                let kind = ComponentStyleDrawing.outlineShape(style: node.style, bounds: node.bounds)?.kind
-                guard kind != "rounded", kind != "cut", kind != "path" else { continue }
-                let rect = mapper.display(node.bounds)
+            for outline in outlines where outline.shapes.isEmpty {
+                let rect = mapper.display(outline.bounds)
                 let length = min(3, rect.width / 2, rect.height / 2)
                 for (x, dx) in [(rect.minX, length), (rect.maxX, -length)] {
                     for (y, dy) in [(rect.minY, length), (rect.maxY, -length)] {

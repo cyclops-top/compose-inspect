@@ -51,11 +51,8 @@ struct PagePreviewGroup: Identifiable {
         showsSurface = isVisible(node.id)
         id = node.id
         faceOwnerID = node.id
-        bounds = node.bounds
-        let outer = node.style?.layers.first {
-            $0.bounds == node.bounds && ($0.kind == "background" || $0.kind == "clip")
-        }
-        outline = ComponentStyleDrawing.path(in: node.bounds, shape: outer?.shape, scale: 1)
+        bounds = node.selectionBounds
+        outline = ComponentStyleDrawing.outline(for: node, in: node.selectionBounds, scale: 1)
         inheritedClip = inheritedClips[node.id]
         var mask = inheritedClip
         for layer in node.style?.layers ?? [] where layer.kind == "clip" && layer.unsupported == nil {
@@ -66,7 +63,7 @@ struct PagePreviewGroup: Identifiable {
         contentClip = mask
         children = []
         func hasVisibleGeometry(_ node: InspectorNode) -> Bool {
-            !node.bounds.isEmpty || node.children.contains(where: hasVisibleGeometry)
+            !node.selectionBounds.isEmpty || node.children.contains(where: hasVisibleGeometry)
         }
         func canShareFace(_ parent: InspectorNode, _ child: InspectorNode) -> Bool {
             guard parent.bounds == child.bounds else { return false }

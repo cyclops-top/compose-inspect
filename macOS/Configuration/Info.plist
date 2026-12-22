@@ -6,7 +6,7 @@
     <key>CFBundleLocalizations</key>
     <array><string>zh-Hans</string></array>
     <key>CFBundleExecutable</key><string>CompScope</string>
-    <key>CFBundleIdentifier</key><string>dev.composeinspect.app</string>
+    <key>CFBundleIdentifier</key><string>top.cyclops.compscope</string>
     <key>CFBundleName</key><string>CompScope</string>
     <key>CFBundleDisplayName</key><string>CompScope</string>
     <key>CFBundleIconFile</key><string>AppIcon</string>

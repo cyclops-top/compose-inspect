@@ -69,7 +69,7 @@ struct InspectorView: View {
                             if !store.geometrySnapshot { PrimaryAttributes(node: node) { selectedTab = .style } }
                             layoutBounds(for: node)
                             if let style = node.style {
-                                BoxPreview(style: style)
+                                BoxPreview(style: style, selection: node.selectionBounds)
                             }
                         case .state:
                             if node.isClickable, store.snapshot.captureMetadata != nil {
@@ -179,13 +179,21 @@ struct InspectorView: View {
 
     private func layoutBounds(for node: InspectorNode) -> some View {
         VStack(alignment: .leading, spacing: 5) {
-            SectionCaption(text: node.isVirtualLayoutGroup ? "组合范围 · 屏幕像素" : "布局 · 屏幕像素")
-            HStack {
-                Text("x \(Int(node.bounds.minX))  y \(Int(node.bounds.minY))")
-                Spacer()
-                Text("\(Int(node.bounds.width)) × \(Int(node.bounds.height))")
-            }.font(.system(size: 10, design: .monospaced)).foregroundStyle(.secondary)
+            if node.selectionBounds != node.bounds {
+                boundsRow("选框 · 屏幕像素", node.selectionBounds)
+            }
+            boundsRow(node.isVirtualLayoutGroup ? "组合范围 · 屏幕像素" : "布局 · 屏幕像素", node.bounds)
         }
+    }
+
+    @ViewBuilder
+    private func boundsRow(_ title: String, _ rect: CGRect) -> some View {
+        SectionCaption(text: title)
+        HStack {
+            Text("x \(Int(rect.minX))  y \(Int(rect.minY))")
+            Spacer()
+            Text("\(Int(rect.width)) × \(Int(rect.height))")
+        }.font(.system(size: 10, design: .monospaced)).foregroundStyle(.secondary)
     }
 
     @ViewBuilder
@@ -254,6 +262,7 @@ struct InspectorView: View {
 
 private struct BoxPreview: View {
     let style: ComponentStyle
+    let selection: CGRect
 
     private func number(_ value: Double) -> String {
         value.formatted(.number.precision(.fractionLength(0...1)))
@@ -262,7 +271,7 @@ private struct BoxPreview: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             SectionCaption(text: "框预览")
-            StyleLayerCanvas(style: style).frame(height: 170)
+            StyleLayerCanvas(selection: selection, style: style).frame(height: 170)
                 .overlay { Rectangle().stroke(.secondary.opacity(0.25), lineWidth: 1) }
                 .accessibilityLabel("当前组件的独立背景与内边距预览")
                 .help("棋盘格表示透明。预览仅绘制当前组件的背景、裁剪和内边距。")
@@ -353,7 +362,7 @@ private struct ComponentStylePreview: View {
             }
             if let style = node.style {
                 if !includeInternalStyles {
-                    BoxPreview(style: style)
+                    BoxPreview(style: style, selection: node.selectionBounds)
                 }
                 if style.layers.isEmpty {
                     Text("未采集到外观层")
@@ -433,6 +442,7 @@ func styleColor(_ hex: String) -> Color? {
 }
 
 private struct StyleLayerCanvas: View {
+    let selection: CGRect
     let style: ComponentStyle
     var body: some View {
         Canvas { context, size in
@@ -471,14 +481,8 @@ private struct StyleLayerCanvas: View {
                     }
                 }
             }
-            // A transparent component still needs an explicit outline to show its clip shape.
-            for layer in style.layers where layer.kind == "clip" && layer.shape?.kind != "unknown" {
-                let path = ComponentStyleDrawing.path(in: rect(layer.bounds), shape: layer.shape, scale: scale)
-                context.stroke(path, with: .color(.accentColor.opacity(0.8)), lineWidth: 1)
-            }
-            context.stroke(Path(rect(style.contentBounds)), with: .color(.secondary.opacity(0.7)), style: StrokeStyle(lineWidth: 1, dash: [2, 3]))
-            let outline = ComponentStyleDrawing.path(in: rect(outer),
-                shape: ComponentStyleDrawing.outlineShape(style: style, bounds: outer), scale: scale)
+            let outline = ComponentStyleDrawing.outline(in: rect(selection),
+                shapes: ComponentStyleDrawing.outlineShapes(style: style, bounds: selection), scale: scale)
             context.stroke(outline, with: .color(.accentColor), lineWidth: 1)
         }
     }
@@ -640,6 +644,9 @@ private struct PrimaryAttributes: View {
             } else if !node.isVirtualLayoutGroup {
                 if isSurface { surface } else { layout }
             }
+            if let corners = ComponentStyleDrawing.cornerSummary(for: node) {
+                field("圆角", corners)
+            }
             if let opacity = node.style?.graphicsOpacity {
                 field("透明度", opacity.formatted(.percent.precision(.fractionLength(0...2))))
             }
@@ -651,7 +658,11 @@ private struct PrimaryAttributes: View {
         let bounds = style?.outerBounds ?? node.bounds
         let density = style?.density ?? 1
         let unit = style == nil ? " px" : " dp"
-        field("尺寸", number(bounds.width / density) + " × " + number(bounds.height / density) + unit)
+        if node.selectionBounds != bounds {
+            let selection = node.selectionBounds
+            field("选框尺寸", number(selection.width / density) + " × " + number(selection.height / density) + unit)
+        }
+        field(node.selectionBounds == bounds ? "尺寸" : "布局尺寸", number(bounds.width / density) + " × " + number(bounds.height / density) + unit)
         if let style, style.layers.contains(where: { $0.padding != nil }) {
             field("内边距", padding(style.totalPadding, unit: " dp"))
         }
@@ -669,19 +680,6 @@ private struct PrimaryAttributes: View {
         if isSurface, node.style == nil, node.kind == "ComposeNode",
            let color = node.parameters.first(where: { $0.group == .parameter && ["containerColor", "backgroundColor"].contains($0.name) && $0.colorARGB != nil })?.colorARGB {
             colorField("背景色（参数）", color)
-        }
-        if let style = node.style {
-            let clips = style.layers.filter { $0.kind == "clip" }
-            let layers = clips.isEmpty ? backgrounds : clips
-            if let shape = layers.first?.shape, shape.kind == "rounded",
-               layers.allSatisfy({ $0.shape == shape }) {
-                let radii = [shape.topLeft, shape.topRight, shape.bottomRight, shape.bottomLeft].map { number($0 / style.density) }
-                if radii.allSatisfy({ $0 == radii[0] }) {
-                    field("圆角", radii[0] + " dp")
-                } else {
-                    field("圆角", "左上 " + radii[0] + " · 右上 " + radii[1] + "\n右下 " + radii[2] + " · 左下 " + radii[3] + " dp")
-                }
-            }
         }
     }
 

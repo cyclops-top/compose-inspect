@@ -95,7 +95,7 @@ struct WorkspaceView: View {
             ToolbarItem(placement: .primaryAction) {
                 HStack(spacing: 12) {
                     Button { store.copyCurrentLocator() } label: {
-                        Label("复制定位", systemImage: store.copiedTarget == .current ? "checkmark" : "doc.on.doc")
+                        CopyLabel(title: "复制定位", icon: "doc.on.doc", copied: store.copiedTarget == .current)
                     }
                     .disabled(store.selectedNodeID == nil)
                     .help("选中组件后按 ⌘C 复制定位，编辑文字时用 ⌘⌥C")
@@ -136,11 +136,12 @@ struct WorkspaceView: View {
         }
         .sheet(isPresented: $showingCaptureFilters) { CaptureFilterEditor(store: store) }
         .sheet(item: $store.rawPresentation) { RawJSONView(presentation: $0) }
-        .task {
+        .task(id: tools.adbOverride) {
             await tools.loadEnvironmentIfNeeded()
             await tools.checkStartupEnvironment()
-            do { try await store.deviceSession.refresh(settings: tools) }
-            catch { store.notice = "设备发现失败：\(error.localizedDescription)" }
+            await store.deviceSession.monitor(settings: tools) { error in
+                store.notice = "设备发现失败：\(error.localizedDescription)"
+            }
         }
     }
 

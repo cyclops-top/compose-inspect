@@ -450,7 +450,7 @@ final class WorkspaceStore {
         return visible.filter { hit in
             var parent = presentationIndex.parentIDs[hit.id]
             while let id = parent {
-                if hitIDs.contains(id), presentationIndex.byID[id]?.bounds == hit.bounds { return false }
+                if hitIDs.contains(id), presentationIndex.byID[id]?.selectionBounds == hit.selectionBounds { return false }
                 parent = presentationIndex.parentIDs[id]
             }
             return true

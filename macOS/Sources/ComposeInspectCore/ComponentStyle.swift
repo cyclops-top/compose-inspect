@@ -9,12 +9,12 @@ public struct ComponentStyle: Codable, Equatable, Sendable {
             self.left = left; self.top = top; self.right = right; self.bottom = bottom
         }
     }
-    public struct CornerConfiguration: Codable, Equatable, Sendable {
+    public struct CornerConfiguration: Codable, Hashable, Sendable {
         public let value: Double
         public let unit: String
         public var label: String { value.formatted(.number.precision(.fractionLength(0...2))) + unit }
     }
-    public struct Shape: Codable, Equatable, Sendable {
+    public struct Shape: Codable, Hashable, Sendable {
         public let name: String
         public let kind: String
         public let topLeft: Double, topRight: Double, bottomLeft: Double, bottomRight: Double

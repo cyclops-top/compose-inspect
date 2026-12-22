@@ -88,6 +88,16 @@ public struct InspectorNode: Identifiable, Codable, Equatable, Sendable {
     public let parameters: [NodeParameter]
     public let children: [InspectorNode]
     public let clickTargetID: String?
+    /// The first painted or clipped layer excludes padding applied before it.
+    /// Keep layout bounds for the box model and exported layout parameters.
+    public var selectionBounds: CGRect {
+        guard let style, style.outerBounds == bounds,
+              let layer = style.layers.first(where: { $0.kind == "background" || $0.kind == "clip" }),
+              layer.unsupported == nil, !layer.bounds.isEmpty, bounds.contains(layer.bounds)
+        else { return bounds }
+        return layer.bounds
+    }
+
     public let style: ComponentStyle?
 
     public init(id: String, rawID: Int64, name: String, kind: String = "ComposeNode", label: String? = nil,
@@ -609,8 +619,9 @@ public struct CoordinateMapper: Sendable {
         let nodes = rootID.flatMap { index.nodesByRoot[$0] } ?? index.nodes
         let windowOrder = Dictionary(uniqueKeysWithValues: index.roots.enumerated().map { ($0.element.id, $0.offset) })
         let hits = nodes.compactMap { node -> (node: InspectorNode, area: CGFloat)? in
-            guard node.bounds.contains(imagePoint) else { return nil }
-            var visible = node.bounds.intersection(screen)
+            let selection = node.selectionBounds
+            guard selection.contains(imagePoint) else { return nil }
+            var visible = selection.intersection(screen)
             if let clip = clips[node.id] { visible = visible.intersection(clip) }
             guard !visible.isEmpty, visible.contains(imagePoint) else { return nil }
             return (node, visible.width * visible.height)

@@ -4,6 +4,45 @@ import XCTest
 
 @MainActor
 final class DeviceSessionTests: XCTestCase {
+    func testTrackerReceivesEmptyFrameWithoutNewlineBeforeExit() async throws {
+        let script = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: script) }
+        try """
+        #!/bin/sh
+        [ "$1" = track-devices ] || exit 1
+        printf '0009a\tdevice\n'
+        sleep 0.3
+        printf '0000'
+        """.write(to: script, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: script.path)
+        var count = 0
+        try await DeviceSession().trackDevices(tools: InspectorToolchain(adb: script, environment: [:])) {
+            count += 1
+        }
+        XCTAssertGreaterThanOrEqual(count, 2)
+    }
+
+    func testDeviceChangesPreserveOnlineSelectionAndClearStalePackages() async {
+        let session = DeviceSession()
+        session.applyDevices(ADBDevice.parse("a unauthorized"))
+        XCTAssertNil(session.selectedSerial)
+        session.applyDevices(ADBDevice.parse("a device"))
+        XCTAssertEqual(session.selectedSerial, "a")
+        session.packages = ["app"]
+        session.packageName = "app"
+        session.applyDevices(ADBDevice.parse("b device\na device"))
+        XCTAssertEqual(session.selectedSerial, "a")
+        XCTAssertEqual(session.packageName, "app")
+        session.applyDevices(ADBDevice.parse("a offline\nb device"))
+        XCTAssertEqual(session.selectedSerial, "b")
+        XCTAssertTrue(session.packages.isEmpty)
+        XCTAssertTrue(session.packageName.isEmpty)
+        session.applyDevices([])
+        XCTAssertNil(session.selectedSerial)
+        session.applyDevices(ADBDevice.parse("a device\nb device"))
+        XCTAssertNil(session.selectedSerial)
+    }
+
     func testExplicitForegroundRefreshSwitchesRepeatedly() async throws {
         let session = DeviceSession()
         session.selectedSerial = "device"

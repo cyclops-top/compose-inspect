@@ -2,12 +2,47 @@ import ComposeInspectCore
 import SwiftUI
 
 enum ComponentStyleDrawing {
-    static func outlineShape(style: ComponentStyle?, bounds: CGRect) -> ComponentStyle.Shape? {
-        guard let style else { return nil }
-        if let clip = style.layers.first(where: { $0.kind == "clip" && $0.bounds == bounds }) {
-            return clip.shape?.kind == "unknown" ? nil : clip.shape
+    // Layers run outside in. A later content clip cannot change an already painted background.
+    static func outlineShapes(style: ComponentStyle?, bounds: CGRect) -> [ComponentStyle.Shape] {
+        var shapes: [ComponentStyle.Shape] = []
+        for layer in style?.layers ?? [] where layer.bounds == bounds && layer.unsupported == nil {
+            guard layer.kind == "clip" || layer.kind == "background" else { continue }
+            if let shape = layer.shape, ["rounded", "cut", "path"].contains(shape.kind),
+               !shapes.contains(shape) {
+                shapes.append(shape)
+            }
+            if layer.kind == "background" { break }
         }
-        return style.layers.first { $0.kind == "background" && $0.bounds == bounds && $0.shape?.kind != "unknown" }?.shape
+        return shapes
+    }
+
+    static func cornerSummary(for node: InspectorNode) -> String? {
+        guard let style = node.style, style.density > 0 else { return nil }
+        let shapes = outlineShapes(style: style, bounds: node.selectionBounds)
+        guard let shape = shapes.first(where: { $0.kind == "rounded" }) else { return nil }
+        let pixels = [shape.topLeft, shape.topRight, shape.bottomLeft, shape.bottomRight]
+        guard pixels.contains(where: { $0 > 0 }) else { return nil }
+        let values = pixels.map { ($0 / style.density).formatted(.number.precision(.fractionLength(0...2))) }
+        if values.allSatisfy({ $0 == values[0] }) { return values[0] + " dp" }
+        return "左上 \(values[0]) · 右上 \(values[1]) dp\n左下 \(values[2]) · 右下 \(values[3]) dp"
+    }
+
+    static func outline(in rect: CGRect, shapes: [ComponentStyle.Shape], scale: CGFloat) -> Path {
+        var result: Path?
+        for shape in shapes {
+            let layer = path(in: rect, shape: shape, scale: scale)
+            if let previous = result {
+                result = previous.intersection(layer)
+            } else {
+                // Scroll clips may extend past the viewport to accommodate shadows.
+                result = rect.contains(layer.boundingRect) ? layer : Path(rect).intersection(layer)
+            }
+        }
+        return result ?? Path(rect)
+    }
+
+    static func outline(for node: InspectorNode, in rect: CGRect, scale: CGFloat) -> Path {
+        outline(in: rect, shapes: outlineShapes(style: node.style, bounds: node.selectionBounds), scale: scale)
     }
 
     static func path(in rect: CGRect, shape: ComponentStyle.Shape?, scale: CGFloat) -> Path {

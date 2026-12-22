@@ -23,20 +23,83 @@ final class DeviceSession {
     private var packageRefreshRevision = UUID()
     var selectedDevice: ADBDevice? { devices.first { $0.serial == selectedSerial } }
 
-    func refresh(settings: ToolchainSettings) async throws {
-        guard !discovering else { return }
+    func monitor(settings: ToolchainSettings, report: (Error) -> Void) async {
+        while !Task.isCancelled {
+            do {
+                let tools = try settings.resolvedTools()
+                try await trackDevices(tools: tools) {
+                    do { try await self.refresh(settings: settings, automatic: true) }
+                    catch { if !Task.isCancelled { report(error) } }
+                }
+            } catch {
+                if !Task.isCancelled { report(error) }
+            }
+            // A server restart closes the stream. Reconnect without spinning.
+            try? await Task.sleep(for: .seconds(3))
+        }
+    }
+
+    func trackDevices(tools: InspectorToolchain, changed: () async -> Void) async throws {
+        let process = Process()
+        process.executableURL = tools.adb
+        process.arguments = ["track-devices"]
+        process.environment = tools.environment
+        let pipe = Pipe()
+        process.standardOutput = pipe
+        process.standardError = FileHandle.nullDevice
+        let reader = pipe.fileHandleForReading
+        let (events, continuation) = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
+        // Treat bytes as invalidations, including the empty list's "0000" frame.
+        // Always fetch a complete snapshot with model names via devices -l.
+        reader.readabilityHandler = { handle in
+            if handle.availableData.isEmpty {
+                handle.readabilityHandler = nil
+                continuation.finish()
+            } else {
+                continuation.yield(())
+            }
+        }
+        let observer = NotificationCenter.default.addObserver(
+            forName: NSApplication.willTerminateNotification, object: nil, queue: .main
+        ) { _ in
+            if process.isRunning { process.terminate() }
+        }
+        defer {
+            NotificationCenter.default.removeObserver(observer)
+            reader.readabilityHandler = nil
+            if process.isRunning { process.terminate() }
+        }
+        try process.run()
+        var receivedSnapshot = false
+        for await _ in events {
+            guard !Task.isCancelled else { return }
+            receivedSnapshot = true
+            await changed()
+        }
+        if !receivedSnapshot && !Task.isCancelled { await changed() }
+    }
+
+    func refresh(settings: ToolchainSettings, automatic: Bool = false) async throws {
         discovering = true
         let revision = UUID(); discoveryRevision = revision
         defer { if discoveryRevision == revision { discovering = false } }
         let client = InspectorClient(tools: try settings.resolvedTools())
         let found = try await client.devices()
+        try Task.checkCancellation()
         guard discoveryRevision == revision else { return }
+        let previous = selectedSerial
+        applyDevices(found)
+        if selectedSerial != nil && (!automatic || previous != selectedSerial || packages.isEmpty) {
+            try await refreshPackages(settings: settings)
+        }
+    }
+
+    func applyDevices(_ found: [ADBDevice]) {
         devices = found
         if !found.contains(where: { $0.serial == selectedSerial && $0.online }) {
             selectedSerial = found.filter(\.online).count == 1 ? found.first(where: \.online)?.serial : nil
             packages = []; packageName = ""
         }
-        if selectedSerial != nil { try await refreshPackages(settings: settings) }
     }
     func selectDevice(_ serial: String, settings: ToolchainSettings) async throws {
         selectedSerial = serial; packageName = ""; packages = []

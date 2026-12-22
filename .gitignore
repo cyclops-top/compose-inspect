@@ -3,6 +3,8 @@ macOS/.build/
 macOS/.swiftpm/
 macOS/dist/
 macOS/DerivedData/
+macOS/build.noindex/
+.drop/state/
 **/xcuserdata/
 **/.codegraph/
 **/.idea/

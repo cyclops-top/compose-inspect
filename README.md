@@ -19,7 +19,9 @@ open macOS/ComposeInspect.xcodeproj
 
 ## 通过 Drop 发布 macOS 应用
 
-在项目根目录运行 `drop build macos`，会编译并签名 Release 应用，再生成 `macOS/dist/CompScope-macOS.zip`。
+在项目根目录运行 `drop build macos --show-paths` 会归档 Release 应用，使用团队 `ATGRERF43Y` 的 Developer ID Application 签名，并通过钥匙串配置 `cyclops-notary` 向 Apple 提交公证。附票并通过 Gatekeeper 验证后，Drop 只匹配 `macOS/build.noindex/drop/notarized/CompScope-macOS.zip`。
+
+公证等待超时后，在再次构建前运行 `bash .drop/package-macos.sh --resume`，复用原提交。归档、提交包和公证记录保存在 `macOS/build.noindex/drop/run.*/`，拒绝原因见对应的 `notary/*/log.json`。本机开发使用 `./macOS/scripts/build-app.sh`，不会提交公证。
 
 项目已将 `compscope-macos` 绑定到 [compose-inspect 仓库](https://drop.tick-tick.cn/r/compose-inspect) 的 `stable` 渠道。用 `drop targets` 查看绑定。登录有发布权限的账号后，可按应用版本和本次发布编号执行，例如：
 

@@ -5,6 +5,59 @@ import SceneKit
 @testable import ComposeInspectCore
 
 final class ComponentStyleDrawingTests: XCTestCase {
+    func testScrollClipDoesNotExpandSelectionOrEraseBackgroundCorners() {
+        let box = CGRect(x: 1336, y: 152, width: 528, height: 872)
+        let outer = box.insetBy(dx: -24, dy: -24)
+        let rounded = ComponentStyle.Shape(name: "Card", kind: "rounded",
+            topLeft: 32, topRight: 32, bottomLeft: 32, bottomRight: 32)
+        func layer(_ kind: String, _ shape: ComponentStyle.Shape) -> ComponentStyle.Layer {
+            .init(id: 0, name: kind, kind: kind, bounds: box, padding: nil,
+                  argb: nil, alpha: 1, shape: shape, unsupported: nil)
+        }
+        let background = layer("background", rounded)
+        for (dx, dy) in [(60 / box.width, 0.0), (0.0, 60 / box.height)] {
+            var shape = ComponentStyle.Shape(name: "Scroll", kind: "path",
+                topLeft: 0, topRight: 0, bottomLeft: 0, bottomRight: 0)
+            shape.commands = [.init(verb: "Move", coordinates: [-dx, -dy]),
+                .init(verb: "Line", coordinates: [1 + dx, -dy]),
+                .init(verb: "Line", coordinates: [1 + dx, 1 + dy]),
+                .init(verb: "Line", coordinates: [-dx, 1 + dy]), .init(verb: "Close", coordinates: [])]
+            let clip = layer("clip", shape)
+            for layers in [[background, clip], [clip, background], [clip]] {
+                let style = ComponentStyle(density: 2, contentBounds: box, outerBounds: outer, layers: layers)
+                let node = InspectorNode(id: "panel", rawID: 1, name: "Panel", bounds: outer, style: style)
+                let path = ComponentStyleDrawing.outline(for: node, in: node.selectionBounds, scale: 1)
+                XCTAssertEqual(ComponentStyleDrawing.cornerSummary(for: node), layers.count == 1 ? nil : "16 dp")
+                XCTAssertEqual(path.boundingRect, box)
+                XCTAssertEqual(path.contains(CGPoint(x: 1337, y: 153)), layers.count == 1)
+                XCTAssertEqual(PagePreviewGroup(node).outline.boundingRect, box)
+                XCTAssertFalse(box.contains(ComponentStyleDrawing.path(in: box, shape: shape, scale: 1).boundingRect))
+            }
+        }
+    }
+
+    func testSurfaceSelectionFollowsPaintOrderAndPreservesLayout() {
+        let outer = CGRect(x: 0, y: 128, width: 1920, height: 920)
+        let painted = outer.insetBy(dx: 32, dy: 0)
+        let shape = ComponentStyle.Shape(name: "Rounded", kind: "rounded",
+            topLeft: 32, topRight: 32, bottomLeft: 32, bottomRight: 32)
+        func layer(_ kind: String, _ rect: CGRect) -> ComponentStyle.Layer {
+            .init(id: 0, name: kind, kind: kind, bounds: rect, padding: nil, argb: nil,
+                  alpha: 1, shape: kind == "padding" ? nil : shape, unsupported: nil)
+        }
+        func surface(_ layers: [ComponentStyle.Layer]) -> InspectorNode {
+            InspectorNode(id: "surface", rawID: 1, name: "Surface", bounds: outer,
+                style: ComponentStyle(density: 2, contentBounds: painted, outerBounds: outer, layers: layers))
+        }
+        let padding = layer("padding", outer)
+        let node = surface([padding, layer("background", painted), layer("clip", painted)])
+        XCTAssertEqual(node.bounds, outer)
+        XCTAssertEqual(node.selectionBounds, painted)
+        XCTAssertEqual(ComponentStyleDrawing.outlineShapes(style: node.style, bounds: node.selectionBounds), [shape])
+        XCTAssertEqual(surface([layer("background", outer), padding]).selectionBounds, outer)
+        XCTAssertEqual(surface([padding]).selectionBounds, outer)
+    }
+
     func testGraphicsParametersPrioritizeNonDefaultAndUnknownValues() {
         let parameters: [ComponentStyle.GraphicsParameter] = [
             .init(name: "scaleX", value: "1.0"), .init(name: "alpha", value: "0.6"),
@@ -221,14 +274,16 @@ final class ComponentStyleDrawingTests: XCTestCase {
         let layer = ComponentStyle.Layer(id: 0, name: "GraphicsLayerElement", kind: "clip", bounds: bounds,
             padding: nil, argb: nil, alpha: 1, shape: shape, unsupported: nil)
         let style = ComponentStyle(density: 2, contentBounds: bounds, outerBounds: bounds, layers: [layer])
-        let outline = ComponentStyleDrawing.outlineShape(style: style, bounds: bounds)
-        XCTAssertEqual(outline, shape)
-        let path = ComponentStyleDrawing.path(in: CGRect(x: 30, y: 40, width: 400, height: 160), shape: outline, scale: 2)
+        let node = InspectorNode(id: "clip", rawID: 1, name: "Box", bounds: bounds, style: style)
+        XCTAssertEqual(ComponentStyleDrawing.cornerSummary(for: node), "左上 10 · 右上 5 dp\n左下 0 · 右下 7.5 dp")
+        let outline = ComponentStyleDrawing.outlineShapes(style: style, bounds: bounds)
+        XCTAssertEqual(outline, [shape])
+        let path = ComponentStyleDrawing.outline(in: CGRect(x: 30, y: 40, width: 400, height: 160), shapes: outline, scale: 2)
         XCTAssertFalse(path.contains(CGPoint(x: 31, y: 41)), "Rounded top-left must not remain rectangular")
         XCTAssertTrue(path.contains(CGPoint(x: 31, y: 199)), "Zero-radius bottom-left remains square")
         XCTAssertTrue(path.contains(CGPoint(x: 230, y: 120)))
         XCTAssertEqual(path.boundingRect, CGRect(x: 30, y: 40, width: 400, height: 160))
-        XCTAssertNil(ComponentStyleDrawing.outlineShape(style: style, bounds: bounds.insetBy(dx: -10, dy: -10)),
+        XCTAssertTrue(ComponentStyleDrawing.outlineShapes(style: style, bounds: bounds.insetBy(dx: -10, dy: -10)).isEmpty,
                      "An inner clip must not round unrelated outer padding")
         let fallback = ComponentStyleDrawing.path(in: bounds, shape: nil, scale: 1)
         XCTAssertTrue(fallback.contains(CGPoint(x: 11, y: 21)))
